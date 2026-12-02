@@ -1,0 +1,150 @@
+name: 0.2.2 pre-tag package smokes
+
+on:
+  push:
+    branches: [codex/900api-0.2.2-platform-smoke]
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: 1c7b43739d8fc6c8d022a40078b3f71f501bd1cd
+
+jobs:
+  package:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon DMG
+            runner: macos-15
+            target: aarch64-apple-darwin
+            kind: dmg
+            bundles: app dmg
+            suffix: aarch64
+            arch: arm64
+            baseline: 900API_0.2.1_aarch64.dmg
+          - label: macOS Intel DMG
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            kind: dmg
+            bundles: app dmg
+            suffix: x64
+            arch: x86_64
+            baseline: 900API_0.2.1_x64.dmg
+          - label: Linux AppImage and RPM
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            kind: linux
+            bundles: appimage rpm
+            baseline: 900API_0.2.1_amd64.AppImage
+            extra: 900API-0.2.1-1.x86_64.rpm
+          - label: Windows MSI
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            kind: msi
+            bundles: msi
+            baseline: 900API_0.2.1_x64_en-US.msi
+            candidate: 900API_0.2.2_x64_en-US.msi
+          - label: Windows NSIS
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            kind: nsis
+            bundles: nsis
+            baseline: 900API_0.2.1_x64-setup.exe
+            candidate: 900API_0.2.2_x64-setup.exe
+    steps:
+      - name: Check out verification harness
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          path: harness
+      - name: Check out the exact candidate
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+          path: candidate
+      - name: Set up Node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@889fac408b4da0905346410f253f0c55fbcb6613
+        with:
+          toolchain: 1.97.0
+          targets: ${{ matrix.target }}
+      - name: Cache the candidate Rust build
+        uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc
+        with:
+          workspaces: candidate -> target
+          key: pretag-022-${{ matrix.kind }}
+      - name: Install Linux packaging and launch tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf xvfb xauth x11-utils sqlite3 dbus-x11
+      - name: Verify the published 0.2.1 installers
+        shell: bash
+        env:
+          BASELINE_FILE: ${{ matrix.baseline }}
+          BASELINE_EXTRA: ${{ matrix.extra }}
+        run: python3 harness/.github/release-smoke/baseline.py baseline "$BASELINE_FILE" "$BASELINE_EXTRA"
+      - name: Build candidate bundles
+        shell: bash
+        working-directory: candidate
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          TARGET: ${{ matrix.target }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          npm ci
+          npm run check:release-version -- v0.2.2
+          read -r -a bundles <<< "$BUNDLES"
+          npm run tauri -- build --target "$TARGET" --bundles "${bundles[@]}" -- --locked
+          git diff --exit-code -- Cargo.lock package-lock.json
+      - name: Smoke fresh install and upgrade on macOS
+        if: matrix.kind == 'dmg'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SUFFIX: ${{ matrix.suffix }}
+          ARCH: ${{ matrix.arch }}
+          BASELINE_FILE: ${{ matrix.baseline }}
+        run: |
+          bash harness/.github/release-smoke/macos-smoke.sh \
+            "$PWD/candidate/target/$TARGET/release/bundle/dmg/900API_0.2.2_$SUFFIX.dmg" \
+            "$PWD/baseline/$BASELINE_FILE" "$ARCH"
+      - name: Smoke AppImage and RPM
+        if: matrix.kind == 'linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BASELINE_FILE: ${{ matrix.baseline }}
+          BASELINE_EXTRA: ${{ matrix.extra }}
+        run: |
+          bundle="$PWD/candidate/target/$TARGET/release/bundle"
+          bash harness/.github/release-smoke/linux-smoke.sh \
+            "$bundle/appimage/900API_0.2.2_amd64.AppImage" "$PWD/baseline/$BASELINE_FILE" \
+            "$bundle/rpm/900API-0.2.2-1.x86_64.rpm" "$PWD/baseline/$BASELINE_EXTRA"
+      - name: Smoke fresh install and upgrade on Windows
+        if: matrix.kind == 'msi' || matrix.kind == 'nsis'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          KIND: ${{ matrix.kind }}
+          CANDIDATE_FILE: ${{ matrix.candidate }}
+          BASELINE_FILE: ${{ matrix.baseline }}
+        run: |
+          $candidate = Join-Path $PWD "candidate/target/$env:TARGET/release/bundle/$env:KIND/$env:CANDIDATE_FILE"
+          $baseline = Join-Path $PWD "baseline/$env:BASELINE_FILE"
+          & ./harness/.github/release-smoke/windows-smoke.ps1 -Kind $env:KIND -Candidate $candidate -Baseline $baseline
