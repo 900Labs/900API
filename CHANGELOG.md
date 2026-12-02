@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.2] - Unreleased
+## [0.2.2] - 2026-12-03
 
 ### Fixed
 - Read unary gRPC status, error messages, and trailing metadata from HTTP/2 trailers. Require a confirmed status and valid unary message frame for success, with existing HTTP error mapping, request timeouts, and a 50 MiB response limit.

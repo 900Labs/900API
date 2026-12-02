@@ -1,6 +1,6 @@
 # Public Releases
 
-900API follows semantic versioning. The latest published maintenance release is `v0.2.1`, and `v0.2.2` is being prepared.
+900API follows semantic versioning. See the [latest published release](https://github.com/900Labs/900API/releases/latest) for the current version.
 
 ## Before Creating a Tag
 
