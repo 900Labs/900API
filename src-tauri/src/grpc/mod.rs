@@ -1,3 +1,4 @@
+use http_body_util::BodyExt;
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -74,24 +75,16 @@ pub async fn send_grpc_unary(
         }
     }
 
-    // Build client with HTTP/2 prior knowledge for plaintext, or normal for TLS
     let client_builder = reqwest::Client::builder()
         .danger_accept_invalid_certs(false)
         .timeout(GRPC_TIMEOUT);
-
     let client = if use_tls {
-        client_builder
-            .build()
-            .map_err(|e| GrpcError::Http(e.to_string()))?
+        client_builder.build()
     } else {
-        client_builder
-            .http2_prior_knowledge()
-            .build()
-            .map_err(|e| GrpcError::Http(e.to_string()))?
-    };
-
+        client_builder.http2_prior_knowledge().build()
+    }
+    .map_err(|e| GrpcError::Http(e.to_string()))?;
     let start = Instant::now();
-
     let response = client
         .post(&url)
         .headers(header_map)
@@ -99,57 +92,37 @@ pub async fn send_grpc_unary(
         .send()
         .await
         .map_err(|e| GrpcError::Http(e.to_string()))?;
-
     let elapsed = start.elapsed();
     let status = response.status().as_u16();
-
-    // Collect headers
-    let resp_headers: HashMap<String, String> = response
-        .headers()
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
-        .collect();
-
-    let content_length = response.content_length();
-    if let Some(length) = content_length {
-        if length as usize > MAX_GRPC_RESPONSE_BYTES {
+    let resp_headers = headers_to_map(response.headers());
+    if let Some(length) = response.content_length() {
+        if length > MAX_GRPC_RESPONSE_BYTES as u64 {
             return Err(GrpcError::Http(format!(
                 "gRPC response body too large: {length} bytes (limit {MAX_GRPC_RESPONSE_BYTES})"
             )));
         }
     }
-
-    // Get response body with a hard cap
-    let body_bytes = read_body_capped(response, content_length).await?;
-
-    // Parse gRPC framing: [compressed(1)] [length(4 BE)] [message]
-    // An empty body is the norm for unary error responses, where the real
-    // status lives in the HTTP/2 trailers (not exposed by reqwest), so it
-    // must never be reported as a successful call.
-    let (grpc_status, grpc_message, message_bytes) = if body_bytes.len() >= 5 {
-        let len = u32::from_be_bytes([body_bytes[1], body_bytes[2], body_bytes[3], body_bytes[4]])
-            as usize;
-
-        if body_bytes.len() >= 5 + len {
-            (0, String::new(), body_bytes[5..5 + len].to_vec())
-        } else {
-            (0, String::new(), body_bytes.to_vec())
+    let mut body: reqwest::Body = response.into();
+    let mut body_bytes = Vec::new();
+    let mut trailers = None;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| GrpcError::Http(e.to_string()))?;
+        match frame.into_data() {
+            Ok(data) => {
+                if data.len() > MAX_GRPC_RESPONSE_BYTES - body_bytes.len() {
+                    return Err(GrpcError::Http(format!("gRPC response body too large: exceeds {MAX_GRPC_RESPONSE_BYTES} byte limit")));
+                }
+                body_bytes.extend_from_slice(&data);
+            }
+            Err(frame) => {
+                if let Ok(values) = frame.into_trailers() {
+                    trailers = Some(headers_to_map(&values));
+                }
+            }
         }
-    } else if status == 200 {
-        (
-            GRPC_STATUS_UNKNOWN,
-            "gRPC status unavailable: response body empty or malformed (trailers not readable)"
-                .to_string(),
-            body_bytes.to_vec(),
-        )
-    } else {
-        (
-            grpc_status_for_http_status(status),
-            format!("HTTP {status}: gRPC call failed without a grpc-status"),
-            body_bytes.to_vec(),
-        )
-    };
-
+    }
+    let (grpc_status, grpc_message, message_bytes) =
+        interpret_response(status, &resp_headers, trailers.as_ref(), &body_bytes);
     Ok(GrpcResponse {
         status,
         grpc_status,
@@ -158,30 +131,76 @@ pub async fn send_grpc_unary(
         body_size: message_bytes.len(),
         time_ms: elapsed.as_millis() as u64,
         headers: resp_headers,
-        trailers: HashMap::new(),
+        trailers: trailers.unwrap_or_default(),
     })
 }
 
-async fn read_body_capped(
-    response: reqwest::Response,
-    content_length: Option<u64>,
-) -> Result<Vec<u8>, GrpcError> {
-    let mut body = Vec::new();
-    let mut stream = response;
-    while let Some(chunk) = stream
-        .chunk()
-        .await
-        .map_err(|e| GrpcError::Http(e.to_string()))?
-    {
-        if body.len() + chunk.len() > MAX_GRPC_RESPONSE_BYTES {
-            return Err(GrpcError::Http(format!(
-                "gRPC response body too large: exceeds {MAX_GRPC_RESPONSE_BYTES} byte limit"
-            )));
-        }
-        body.extend_from_slice(&chunk);
+fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
+    headers
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+        .collect()
+}
+
+// A valid message frame alone does not prove success: final status is required.
+fn interpret_response(
+    status: u16,
+    headers: &HashMap<String, String>,
+    trailers: Option<&HashMap<String, String>>,
+    body: &[u8],
+) -> (i32, String, Vec<u8>) {
+    if status != 200 {
+        return (
+            grpc_status_for_http_status(status),
+            format!("HTTP {status}: gRPC call failed"),
+            body.to_vec(),
+        );
     }
-    let _ = content_length;
-    Ok(body)
+
+    let status_fields = trailers.unwrap_or(headers);
+    let grpc_status = status_fields
+        .get("grpc-status")
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|value| (0..=16).contains(value));
+    if let Some(code) = grpc_status.filter(|code| *code != 0) {
+        return (
+            code,
+            status_fields
+                .get("grpc-message")
+                .map(|value| {
+                    percent_encoding::percent_decode_str(value)
+                        .decode_utf8()
+                        .map(|message| message.into_owned())
+                        .unwrap_or_else(|_| value.clone())
+                })
+                .unwrap_or_default(),
+            body.to_vec(),
+        );
+    }
+
+    let message = if body.len() >= 5 {
+        let len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+        if body[0] == 0 && body.len() - 5 == len {
+            Some(body[5..].to_vec())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    match (grpc_status, message) {
+        (Some(0), Some(message)) => (0, String::new(), message),
+        (_, Some(message)) => (
+            GRPC_STATUS_UNKNOWN,
+            "gRPC status missing or invalid".to_string(),
+            message,
+        ),
+        _ => (
+            GRPC_STATUS_UNKNOWN,
+            "Invalid or unsupported unary gRPC response frame".to_string(),
+            body.to_vec(),
+        ),
+    }
 }
 
 fn grpc_status_for_http_status(status: u16) -> i32 {
@@ -210,6 +229,127 @@ fn encode_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_requires_a_valid_status_and_unary_frame() {
+        let frame = [0, 0, 0, 0, 1, 42];
+        let mut headers = HashMap::new();
+        assert_eq!(interpret_response(200, &headers, None, &frame).0, 2);
+        headers.insert("grpc-status".into(), "0".into());
+        assert_eq!(
+            interpret_response(200, &headers, None, &frame),
+            (0, String::new(), vec![42])
+        );
+        assert_eq!(
+            interpret_response(200, &HashMap::new(), Some(&headers), &frame),
+            (0, String::new(), vec![42])
+        );
+        assert_eq!(
+            interpret_response(200, &headers, None, &[0, 0, 0, 0, 2, 42]).0,
+            2
+        );
+        assert_eq!(
+            interpret_response(200, &headers, None, &[1, 0, 0, 0, 1, 42]).0,
+            2
+        );
+        assert_eq!(interpret_response(200, &headers, None, &[]).0, 2);
+        assert_eq!(interpret_response(503, &headers, None, &frame).0, 14);
+        headers.insert("grpc-status".into(), "7".into());
+        assert_eq!(interpret_response(200, &headers, None, &[]).0, 7);
+    }
+
+    #[test]
+    fn trailers_override_headers_and_messages_are_decoded() {
+        let frame = [0, 0, 0, 0, 1, 42];
+        let headers = HashMap::from([("grpc-status".into(), "0".into())]);
+        let mut trailers = HashMap::new();
+        assert_eq!(
+            interpret_response(200, &headers, Some(&trailers), &frame).0,
+            2
+        );
+        trailers.insert("grpc-status".into(), "7".into());
+        trailers.insert("grpc-message".into(), "No%20access%3A%20%E2%98%83".into());
+        assert_eq!(
+            interpret_response(200, &headers, Some(&trailers), &frame).1,
+            "No access: ☃"
+        );
+        trailers.insert("grpc-message".into(), "bad%FF%ZZ".into());
+        assert_eq!(
+            interpret_response(200, &headers, Some(&trailers), &frame).1,
+            "bad%FF%ZZ"
+        );
+        trailers.insert("grpc-status".into(), "invalid".into());
+        assert_eq!(
+            interpret_response(200, &headers, Some(&trailers), &frame).0,
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_http2_reads_final_trailers() {
+        use bytes::Bytes;
+        use hyper::{body::Frame, service::service_fn};
+        use hyper_util::rt::TokioExecutor;
+        use hyper_util::rt::TokioIo;
+        use std::convert::Infallible;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for code in ["0", "7", "missing", "invalid", "headers"] {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let service = service_fn(move |_request| async move {
+                        let mut trailers = HeaderMap::new();
+                        if code != "missing" {
+                            trailers.insert("grpc-status", code.parse().unwrap());
+                        }
+                        trailers.insert("grpc-message", "denied".parse().unwrap());
+                        let frames: Vec<Result<Frame<Bytes>, Infallible>> = if code == "headers" {
+                            vec![]
+                        } else {
+                            vec![
+                                Ok(Frame::data(Bytes::from_static(&[0, 0, 0, 0, 1, 42]))),
+                                Ok(Frame::trailers(trailers)),
+                            ]
+                        };
+                        let mut response = hyper::Response::new(http_body_util::StreamBody::new(
+                            futures_util::stream::iter(frames),
+                        ));
+                        if code == "headers" {
+                            response
+                                .headers_mut()
+                                .insert("grpc-status", "7".parse().unwrap());
+                        }
+                        Ok::<_, Infallible>(response)
+                    });
+                    hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await
+                        .unwrap();
+                });
+            }
+        });
+        for (code, expected) in [
+            ("0", 0),
+            ("7", 7),
+            ("missing", 2),
+            ("invalid", 2),
+            ("headers", 7),
+        ] {
+            let response = send_grpc_unary(&address.to_string(), "test/Call", "", &[], false)
+                .await
+                .unwrap();
+            assert_eq!(response.grpc_status, expected, "{code}");
+            if code == "0" {
+                assert_eq!(response.body_hex, "2a");
+            }
+            if code == "7" {
+                assert_eq!(response.grpc_message, "denied");
+                assert_eq!(response.trailers.get("grpc-status").unwrap(), "7");
+            }
+        }
+        server.await.unwrap();
+    }
 
     #[test]
     fn test_decode_hex_empty() {

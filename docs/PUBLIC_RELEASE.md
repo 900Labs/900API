@@ -1,6 +1,6 @@
 # Public Releases
 
-900API follows semantic versioning. The current maintenance release is `v0.2.1`.
+900API follows semantic versioning. The latest published maintenance release is `v0.2.1`, and `v0.2.2` is being prepared.
 
 ## Before Creating a Tag
 
@@ -8,14 +8,21 @@
 2. Run `./scripts/verify-local.sh`.
 3. Run `npm audit --audit-level=high`.
 4. Run `cargo audit` and review every warning.
-5. Build and open a native bundle on the current platform.
-6. Confirm the version is `0.2.1` in npm and its lockfile, all Rust packages and their lockfile entries, Tauri configuration, visible app fallbacks, and the changelog.
+5. Build and open a native bundle, then run a fresh install and upgrade smoke test in an isolated profile.
+6. Confirm the version is `0.2.2` in npm and its lockfile, all Rust packages and their lockfile entries, Tauri configuration, visible app fallbacks, and the changelog.
 7. Review README, support, security, contribution, issue, and pull request text as it appears on GitHub.
 8. Confirm repository About text and topics match `docs/GITHUB_METADATA.md`.
 9. Confirm CI passes on the release commit.
 10. Review commit authors, committer identities, commit messages, branches, tags, and remotes separately from the file privacy scan.
 
 Do not create the tag if any required check fails.
+
+## Install and Upgrade Smoke Test
+
+1. Verify the previous release package against its published `SHA256SUMS.txt` and install it in a disposable system or user profile.
+2. Launch it and save a test collection, request, and environment. Exit the app before replacing it with the candidate.
+3. Install and launch the candidate using the same profile. Confirm the candidate version and check that the saved collection, request, and environment still open with their values intact.
+4. Launch a fresh installation with an empty profile and verify the app can create and persist a test request. Record the platform, package format, versions, and results.
 
 ## Tag Workflow
 
@@ -45,8 +52,8 @@ This validates the release artifact set and confirms that the expected package f
 Create the annotated tag only from the reviewed release commit:
 
 ```bash
-git tag -a v0.2.1 -m "900API 0.2.1"
-git push origin v0.2.1
+git tag -a v0.2.2 -m "900API 0.2.2"
+git push origin v0.2.2
 ```
 
 The control tower owns these commands and all GitHub settings changes.
