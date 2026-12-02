@@ -64,7 +64,7 @@
   }
 
   let activeView = $state<ViewName>('requests')
-  let appVersion = $state('0.2.1')
+  let appVersion = $state('0.2.2')
   let showCommandPalette = $state(false)
   let collections = $state<Collection[]>([])
   let savedRequests = $state<SavedRequest[]>([])

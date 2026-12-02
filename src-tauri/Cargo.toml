@@ -1,12 +1,12 @@
 [package]
 name = "api900"
-version = "0.2.1"
+version = "0.2.2"
 description = "Local-first API testing and documentation client"
 authors = ["900 Labs"]
 license = "MIT"
 repository = "https://github.com/900Labs/900API"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 
 [lib]
 name = "api900_lib"
@@ -22,7 +22,7 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 yaml_serde = "0.10"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 reqwest = { version = "0.12", features = ["json", "multipart", "stream", "rustls-tls", "http2", "cookies"], default-features = false }
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4"] }
@@ -35,6 +35,8 @@ api900-core = { path = "../crates/900api-core" }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
 hex = "0.4"
+http-body-util = "0.1"
+percent-encoding = "2"
 sha2 = "0.10"
 sha1 = "0.10"
 hmac = "0.12"
@@ -42,3 +44,8 @@ base64 = "0.22"
 axum = "0.7"
 tower-http = { version = "0.6", features = ["cors"] }
 dirs = "6"
+
+[dev-dependencies]
+bytes = "1"
+hyper = { version = "1", features = ["server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }

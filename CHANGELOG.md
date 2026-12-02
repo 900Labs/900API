@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-03
+
 ### Fixed
+- Read unary gRPC status, error messages, and trailing metadata from HTTP/2 trailers. Require a confirmed status and valid unary message frame for success, with existing HTTP error mapping, request timeouts, and a 50 MiB response limit.
+- Restored the release privacy self-test by allowing Git to see its temporary fixtures; the AWS signing test still uses the published example credentials without matching the credential scanner.
 - Fixed a process-aborting stack overflow when importing OpenAPI documents with self-referencing schemas by adding a depth limit and cycle handling to schema sampling.
 - Made the pre-request/test script engine functional: `console.log/info/warn/error` output and `test(name, condition)` assertions are now captured and reported, with caps on log and result volume.
-- Stopped reporting every failed gRPC call as a success: responses with an empty or malformed body now surface `UNKNOWN` or an HTTP-derived gRPC status instead of a hardcoded `0`, with request timeouts and 50 MB response caps.
 - Fixed silent authentication degradation: invalid URLs, missing credentials, and malformed header values now surface errors instead of sending unauthenticated or unsigned requests.
 - Corrected AWS SigV4 canonical path and query encoding (percent-decoding before canonical re-encoding, sorted parameters) and OAuth 1.0 signing (HMAC-SHA1 per spec, query parameters included, order-independent base string), with golden-value regression tests.
 - Fixed WebSocket and SSE connection hangs with 30-second connect timeouts, and closed the check-then-act race that let concurrent connects with the same id clobber each other.
@@ -26,10 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unhandled promise rejections in team unshare, Git sync, API docs export, and clipboard copy paths now surface errors in the UI.
 
 ### Security
+- Updated Rust transport, TLS, and bundled SQLite dependencies, and refreshed frontend build and test dependencies to address dependency audit findings.
 - Removed `'unsafe-inline'` from the Content Security Policy `script-src` directive.
 - Scoped GitHub Actions workflows to least privilege: `ci.yml` now declares read-only permissions, release workflows grant write access only to jobs that publish, all actions are pinned to commit SHAs, and jobs run with concurrency groups and timeouts.
 
 ### Changed
+- Updated the desktop crate's minimum Rust version to 1.89 for the SQLite dependency; the repository toolchain remains pinned to 1.97.0.
 - Enforced TypeScript strict mode for the Vite config type-check and added a Node `>=22` engine requirement.
 
 ## [0.2.1] - 2026-07-11

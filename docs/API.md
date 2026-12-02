@@ -9,7 +9,7 @@ Returns the application version string.
 
 ```typescript
 const version = await invoke<string>('get_app_version')
-// "0.2.1"
+// "0.2.2"
 ```
 
 ### `send_request`
@@ -475,6 +475,8 @@ const response = await invoke<GrpcResponse>('send_grpc', {
 - `useTls: boolean`  -  use TLS (https) or plaintext h2c
 
 **Returns:** `GrpcResponse` with `status`, `grpc_status`, `grpc_message`, `body_hex`, `body_size`, `time_ms`, `headers`, `trailers`
+
+`trailers` contains the HTTP/2 trailing metadata. For an HTTP 200 response, `grpc-status` in the trailers determines the gRPC status. If no trailers arrive, the client can use a `grpc-status` in the initial headers, including trailers-only errors. The displayed `grpc_message` decodes percent escapes and the raw metadata retains the original value. A response without a usable gRPC status returns `UNKNOWN`. Success requires a valid uncompressed unary message frame.
 
 The frontend gRPC client includes a `.proto` helper that parses package, service, RPC, message, and scalar field declarations from pasted proto text. It can populate the `serviceMethod` path and generate `bodyHex` for common scalar protobuf fields. Full server reflection and descriptor-driven nested message editing are not part of this command yet.
 
