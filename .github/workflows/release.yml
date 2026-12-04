@@ -152,7 +152,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release-packages
-          node -e 'for (const p of JSON.parse(process.env.ARTIFACT_PATHS)) console.log(p)' > artifact-paths.txt
+          node -e 'for (const p of JSON.parse(process.env.ARTIFACT_PATHS)) console.log(p.split(require("node:path").sep).join("/"))' > artifact-paths.txt
           while IFS= read -r path; do
             if [[ "$path" == *.app && -d "$path" ]]; then
               arch="${BUILD_TARGET%%-*}"
