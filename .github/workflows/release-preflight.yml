@@ -1,0 +1,176 @@
+name: Release preflight (no publication)
+on:
+  push:
+    branches: [codex/900api-release-preflight]
+permissions:
+  contents: read
+jobs:
+  build:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-15
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+            signing_identity: '-'
+          - platform: macos-15-intel
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin
+            signing_identity: '-'
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            args: ''
+            signing_identity: ''
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: ''
+            signing_identity: ''
+    runs-on: ${{ matrix.platform }}
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          path: fixture
+          persist-credentials: false
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: 7d2d71f54db3f862d36b0877ba99a76b1df9ac01
+          path: source
+          persist-credentials: false
+      - name: Verify candidate
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 7d2d71f54db3f862d36b0877ba99a76b1df9ac01
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - uses: dtolnay/rust-toolchain@889fac408b4da0905346410f253f0c55fbcb6613
+        with:
+          components: rustfmt, clippy
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc
+        with:
+          workspaces: source -> target
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build release assets
+        id: tauri
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ matrix.signing_identity }}
+        with:
+          projectPath: source
+          args: ${{ matrix.args }}
+      - name: Stage packages using release logic
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+          BUILD_TARGET: ${{ matrix.target }}
+          RELEASE_TAG: v0.2.2
+        run: |
+          set -euo pipefail
+          mkdir release-packages
+          node -e 'for (const p of JSON.parse(process.env.ARTIFACT_PATHS)) console.log(p.split(require("node:path").sep).join("/"))' > artifact-paths.txt
+          while IFS= read -r path; do
+            if [[ "$path" == *.app && -d "$path" ]]; then
+              arch="${BUILD_TARGET%%-*}"
+              [[ "$arch" != x86_64 ]] || arch=x64
+              package="release-packages/900API_${RELEASE_TAG#v}_${arch}.app.tar.gz"
+              test ! -e "$package" || { echo "Duplicate artifact: $package" >&2; exit 1; }
+              tar czf "$package" -C "$(dirname "$path")" "$(basename "$path")"
+            elif [[ -f "$path" ]]; then
+              package="release-packages/$(basename "$path")"
+              test ! -e "$package" || { echo "Duplicate artifact: $package" >&2; exit 1; }
+              cp "$path" "$package"
+            else
+              echo "Missing build artifact: $path" >&2
+              exit 1
+            fi
+          done < artifact-paths.txt
+      - name: Extract macOS app and smoke worker
+        if: startsWith(matrix.platform, 'macos-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release-packages/*.app.tar.gz)
+          test "${#files[@]}" = 1
+          mkdir extracted
+          tar xzf "${files[0]}" -C extracted
+          binaries=()
+          while IFS= read -r -d '' file; do binaries+=("$file"); done < <(find extracted -type f -path '*/Contents/MacOS/*' -perm +111 -print0)
+          test "${#binaries[@]}" = 1
+          node ../fixture/scripts/worker-smoke.cjs "$(cd "$(dirname "${binaries[0]}")" && pwd)/$(basename "${binaries[0]}")"
+      - name: Extract Debian package and smoke worker
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release-packages/*.deb)
+          test "${#files[@]}" = 1
+          dpkg-deb -x "${files[0]}" extracted
+          mapfile -d '' binaries < <(find extracted -type f -executable \( -iname '900api' -o -iname 'api900' \) -print0)
+          test "${#binaries[@]}" = 1
+          node ../fixture/scripts/worker-smoke.cjs "$(realpath "${binaries[0]}")"
+      - name: Extract MSI and smoke worker
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem release-packages/*.msi)
+          if ($files.Count -ne 1) { throw "Expected one MSI, found $($files.Count)" }
+          $target = Join-Path (Get-Location) 'extracted'
+          $process = Start-Process msiexec.exe -ArgumentList @('/a', $files[0].FullName, '/qn', "TARGETDIR=`"$target`"") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "MSI extraction failed: $($process.ExitCode)" }
+          $binaries = @(Get-ChildItem $target -Recurse -File | Where-Object { $_.Name -in @('900api.exe', 'api900.exe') })
+          if ($binaries.Count -ne 1) { throw "Expected one application executable, found $($binaries.Count)" }
+          node ../fixture/scripts/worker-smoke.cjs $binaries[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: preflight-packages-${{ matrix.target }}
+          path: source/release-packages/*
+          if-no-files-found: error
+  assemble:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: 7d2d71f54db3f862d36b0877ba99a76b1df9ac01
+          persist-credentials: false
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
+        with:
+          pattern: preflight-packages-*
+          path: staged
+      - name: Assemble, validate, and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7d2d71f54db3f862d36b0877ba99a76b1df9ac01
+          mkdir release-assets
+          while IFS= read -r -d '' file; do
+            name="$(basename "$file")"
+            test ! -e "release-assets/$name" || { echo "Duplicate artifact: $name" >&2; exit 1; }
+            cp "$file" "release-assets/$name"
+          done < <(find staged -type f -print0)
+          node scripts/validate-release-assets.mjs release-assets v0.2.2
+          (cd release-assets && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: preflight-assembled
+          path: release-assets/*
+          if-no-files-found: error
