@@ -215,6 +215,8 @@ pub async fn connect_sse(
     }
 
     let client = reqwest::Client::builder()
+        .redirect(crate::http::redirect_policy(false))
+        .referer(false)
         .danger_accept_invalid_certs(false)
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()

@@ -76,6 +76,8 @@ pub async fn send_grpc_unary(
     }
 
     let client_builder = reqwest::Client::builder()
+        .redirect(crate::http::redirect_policy(false))
+        .referer(false)
         .danger_accept_invalid_certs(false)
         .timeout(GRPC_TIMEOUT);
     let client = if use_tls {

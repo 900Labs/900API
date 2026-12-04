@@ -38,7 +38,7 @@
     .catch(() => {})
 </script>
 
-<nav class="flex w-14 flex-col items-center gap-1 border-r border-border bg-surface py-3 lg:w-56">
+<nav class="flex w-14 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-border bg-surface py-3 xl:w-56">
   {#each navItems as item (item.view)}
     <button
       class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors {activeView === item.view ? 'bg-accent text-white' : 'text-text-muted hover:bg-surface-hover hover:text-text'}"
@@ -47,7 +47,7 @@
       title={$t(item.labelKey)}
     >
       <item.icon class="h-5 w-5 shrink-0" />
-      <span class="hidden lg:inline">{$t(item.labelKey)}</span>
+      <span class="hidden xl:inline">{$t(item.labelKey)}</span>
     </button>
   {/each}
 
@@ -74,9 +74,9 @@
         title="Choose language"
       >
         <Globe class="h-5 w-5 shrink-0" />
-        <span class="hidden lg:inline">{locales.find((l) => l.value === $locale)?.label ?? 'English'}</span>
+        <span class="hidden xl:inline">{locales.find((l) => l.value === $locale)?.label ?? 'English'}</span>
       </button>
     </div>
-    <span class="hidden text-center text-xs text-text-muted lg:block">900API v{appVersion}</span>
+    <span class="hidden text-center text-xs text-text-muted xl:block">900API v{appVersion}</span>
   </div>
 </nav>

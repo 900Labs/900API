@@ -60,7 +60,7 @@ The validator requires exactly one nonempty canonical file for each package type
 - `900API_<version>_x64_<locale>.msi`
 - `900API_<version>_x64-setup.exe`
 
-The only additional regular files allowed are nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives, plus an existing `SHA256SUMS.txt` from a rerun. The checksum file is ignored because the job regenerates it. Every stale, duplicate, differently named, or unexpected regular asset fails validation. This gate validates the release artifact set and package generation, not installation or upgrade behavior.
+The package set may also contain nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives. The workflow generates `SHA256SUMS.txt` after assembly. A separate publish job verifies the completed draft and its checksums before making it public. Every stale, duplicate, differently named, or unexpected package fails validation. Installation and upgrade use separate platform smoke tests.
 
 ## Review Standard
 

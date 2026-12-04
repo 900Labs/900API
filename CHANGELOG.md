@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added a built-in local REST example that returns a JSON response without internet access.
+- Create a collection from the request Save dialog.
+
+### Changed
+- Gave the REST URL field more room on smaller windows, consolidated duplicate request actions, and added a labeled Save button and a collapsible workspace sidebar.
+- New REST drafts start with an empty URL.
+
+### Fixed
+- Collections expand and collapse in the sidebar so saved requests can be reopened.
+- Failed JavaScript assertions now fail CLI runs, desktop test suites, and the REST workbench.
+
+### Security
+- Run saved JavaScript in a separate worker with input, heap, stack, capture, and execution-time limits.
+- Generate cURL exports with literal POSIX shell arguments and avoid cURL options that treat collection data as local files.
+- Keep credentials and custom request data on their original origin during redirects and block HTTPS downgrades.
+- Stage and verify all release packages and checksums before publishing a draft. Fail the repository privacy gate if scanning fails, and keep matched private values out of the scan output.
+
 ## [0.2.2] - 2026-12-03
 
 ### Fixed

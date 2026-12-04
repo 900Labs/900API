@@ -26,7 +26,7 @@ Do not create the tag if any required check fails.
 
 ## Tag Workflow
 
-Tags matching `v*` trigger `.github/workflows/release.yml`. The workflow can also be started manually for an existing tag. The quality job checks out only the explicit `refs/tags/<tag>` namespace, verifies the version metadata, resolves the tag to one immutable commit SHA, and exports that SHA. Build and checksum jobs check out only the exported SHA and never resolve the selected tag text as their build ref. Immediately before each tag-addressed release operation, the job refreshes the tag from origin and fails if it no longer resolves to the exported SHA.
+Tags matching `v*` trigger `.github/workflows/release.yml`. The workflow can also be started manually for an existing tag. The quality job checks out only the explicit `refs/tags/<tag>` namespace, verifies the version metadata, resolves the tag to one immutable commit SHA, and exports that SHA. Later jobs check out that SHA. The workflow rechecks the tag against the same SHA before using the package set and before promoting a draft.
 
 A missing, malformed, moved, or version-mismatched tag stops the workflow. The workflow uses Rust 1.97.0 and the official `tauri-apps/tauri-action@v1` matrix pattern to build:
 
@@ -35,7 +35,7 @@ A missing, malformed, moved, or version-mismatched tag stops the workflow. The w
 - Ubuntu 22.04 x86_64
 - Windows x86_64
 
-When all platform jobs finish, a final job downloads the release assets and requires exactly one nonempty package matching each canonical 900API filename:
+Build jobs have read-only repository permissions and upload workflow artifacts. Once all platform jobs succeed, a read-only assembly job checks for exactly one nonempty package matching each canonical 900API filename:
 
 - `900API_<version>_aarch64.dmg`
 - `900API_<version>_x64.dmg`
@@ -45,7 +45,7 @@ When all platform jobs finish, a final job downloads the release assets and requ
 - `900API_<version>_x64_<locale>.msi`
 - `900API_<version>_x64-setup.exe`
 
-The only additional regular files allowed are nonempty current-version `aarch64.app.tar.gz` and `x64.app.tar.gz` archives with the `900API_` prefix, plus an existing `SHA256SUMS.txt` from a rerun. The checksum job ignores and regenerates that file. Stale, duplicate, differently named, and unexpected regular assets fail the workflow. Only after validation passes does the workflow create and upload the new `SHA256SUMS.txt`.
+The assembled packages may also contain nonempty current-version `aarch64.app.tar.gz` and `x64.app.tar.gz` archives with the `900API_` prefix. Stale, duplicate, differently named, and unexpected packages fail validation. Assembly generates `SHA256SUMS.txt`. A separate job with release write access uploads the full set to a draft, downloads it for package and checksum verification, then makes the verified draft public. If a run fails while uploading or verifying, the draft remains available for a retry.
 
 This validates the release artifact set and confirms that the expected package files were generated. It does not install them and does not test fresh-install or upgrade behavior. Those platform smoke tests remain separate release work.
 
@@ -58,7 +58,7 @@ git push origin v0.2.2
 
 The control tower owns these commands and all GitHub settings changes.
 
-To rerun an existing tag, open the Release workflow in GitHub Actions, choose **Run workflow**, and enter the existing tag such as `v0.2.1`. The quality job resolves that explicit tag once, and every later job remains bound to the resulting commit SHA. The workflow does not create or move a tag.
+To rerun an existing tag, open the Release workflow in GitHub Actions, choose **Run workflow**, and enter the existing tag such as `v0.2.2`. The workflow rebuilds and validates the packages. For an already-public release, it preserves the published assets. For an unpublished draft, it can replace the draft assets and retry verification and publication.
 
 ## Verify a Download
 

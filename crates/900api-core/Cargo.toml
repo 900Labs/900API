@@ -9,4 +9,5 @@ description = "Shared collection format and script runtime for 900API"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-boa_engine = { workspace = true }
+rquickjs = { workspace = true }
+tokio = { workspace = true }

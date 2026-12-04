@@ -27,6 +27,8 @@ Data leaves the device only through an action the user initiates or configures:
 
 900API sends request data directly from the local Rust process. It does not proxy requests through 900 Labs infrastructure.
 
+The built-in REST example stays on the device. It uses a temporary listener on `127.0.0.1` and sends a fixed request without credentials, cookies, or a proxy.
+
 ## Credentials
 
 Literal API keys, tokens, passwords, and private URLs can be stored in local requests, environments, history snapshots, exported collections, generated snippets, and documentation. 900API does not claim to be a secret manager.
@@ -50,6 +52,6 @@ Run:
 ./scripts/verify-public-release.sh
 ```
 
-The gate scans every tracked regular file and every untracked, nonignored regular file, regardless of its name or extension. This includes environment files, key files, text files, extensionless files, source, configuration, scripts, public documentation, and GitHub templates. Binary detection keeps non-text payloads from producing noisy false failures. The gate checks text files for known credential formats, likely assigned credentials, personal local paths, known developer identifiers, unintended email addresses, telemetry dependencies, and em dashes. A disposable self-test proves that representative file types are included without leaving credential fixtures in the working tree. Pattern scanning reduces accidental disclosure but does not replace human review.
+The gate scans every tracked regular file and every untracked, nonignored regular file, regardless of its name or extension. This includes environment files, key files, text files, extensionless files, source, configuration, scripts, public documentation, and GitHub templates. Binary detection skips non-text payloads. The gate checks text files for known credential formats, likely assigned credentials, personal local paths, unintended email addresses, telemetry dependencies, and em dashes. Scanner or file-enumeration errors fail the gate. Failure output gives the rule without exposing matched values. The disposable self-test covers representative file types and scanner failures. Review files and repository metadata before publication.
 
 The gate checks file content only. It does not inspect commit authors, committer identities, commit messages, branch names, tag annotations, remotes, or earlier Git history. Publication owners must review that metadata separately. The release preparation process does not rewrite Git history automatically.

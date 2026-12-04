@@ -31,13 +31,13 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 - Export portable 900API JSON or OpenAPI 3.0.3 JSON
 - Keep portable collection files in a Git repository without a hosted sync account
 
-Multipart file parts and binary request bodies are not supported in 0.2.1. This avoids storing machine-specific file paths in portable collection files.
+Multipart file parts and binary request bodies are not currently supported. This avoids storing machine-specific file paths in portable collection files.
 
 ## Install
 
-Download the build for your operating system from the [GitHub Releases page](https://github.com/900Labs/900API/releases). The `v0.2.1` release workflow produces macOS arm64 and Intel DMGs, Linux AppImage, Debian, and RPM packages, plus Windows MSI and setup packages. Each completed release includes `SHA256SUMS.txt`.
+Download the latest published build for your operating system from [GitHub Releases](https://github.com/900Labs/900API/releases/latest). Release packages cover macOS arm64 and Intel DMGs, Linux AppImage, Debian, and RPM, plus Windows MSI and setup packages. Each completed release includes `SHA256SUMS.txt`.
 
-Before creating checksums, the workflow requires exactly one nonempty canonical 900API file for each of the seven package types. Only exact current-version macOS app archives and an existing checksum file from a rerun are also allowed. This validates the published artifact set and package generation. It does not test installation or upgrade behavior.
+Before publishing a new release, the workflow requires exactly one nonempty canonical 900API file for each of the seven package types and verifies the draft download against its generated checksums. Current-version macOS app archives may also be included. Installation and upgrade behavior use separate platform smoke tests.
 
 The first public CI builds are unsigned. Windows SmartScreen and macOS Gatekeeper may warn before opening them. macOS builds use an ad-hoc identity so downloaded test builds are not treated as damaged, but they are not Apple-notarized. See [Public Releases](docs/PUBLIC_RELEASE.md) for verification and platform notes.
 
@@ -65,6 +65,18 @@ npm run tauri:build
 `npm run dev` opens the interface in a normal browser for layout work. Sending requests, local persistence, imports, exports, mocks, and Git operations require `npm run tauri:dev` or a built desktop app.
 
 ## Send Your First Request
+
+### Try It Offline
+
+Use a source build or a release that lists the local request exercise in its notes. The published `v0.2.2` release predates this feature.
+
+1. Open **REST** in the desktop app and choose **Try a local request**.
+2. Select **Send**. The built-in example returns `200 OK` and a JSON body from your own computer.
+3. Select **Save** and choose a collection. If this is your first collection, keep the suggested **Getting Started** name or enter your own, then select **Save** again.
+
+You can reopen the saved example and send it again in the desktop app. The command-line runner requires a regular HTTP or HTTPS address.
+
+### Send a Request to Your API
 
 1. Open **REST** in the left navigation.
 2. Choose `GET` and enter `https://httpbin.org/get`, or use an endpoint you control.
@@ -98,7 +110,7 @@ Run a collection exported by the desktop app:
 ./target/release/900api run ./my-collection.json --environment ./environment.json --reporter junit
 ```
 
-The runner resolves variables, sends request headers and parameters, supports portable request body modes and common authentication types, and executes saved scripts in the same bounded Boa sandbox used by the desktop app. Reporter values are `console`, `json`, and `junit`. It exits with code `1` for HTTP failures and thrown saved scripts. It exits with code `2` for malformed files, unknown reporters, invalid request configuration, and other runner input errors.
+The runner resolves variables, sends request headers and parameters, supports portable request body modes and common authentication types, and executes saved scripts in the same bounded worker used by the desktop app. Reporter values are `console`, `json`, and `junit`. It exits with code `1` for HTTP failures, failed script assertions, script errors, or exceeded scripting limits. It exits with code `2` for malformed files, unknown reporters, invalid request configuration, and other runner input errors.
 
 Export options:
 
@@ -107,6 +119,8 @@ Export options:
 ./target/release/900api export ./my-collection.json --format curl
 ./target/release/900api docs ./my-collection.json --format markdown --output API.md
 ```
+
+Run generated cURL commands in a POSIX shell such as Bash or zsh. Review the destination and request data before running an export from a shared collection.
 
 ## Local Data and Privacy
 

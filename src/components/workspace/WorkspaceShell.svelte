@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Clock, Code2, FolderTree, Plus, Send, SlidersHorizontal, Upload } from '@lucide/svelte'
+  import { Clock, FolderTree, PanelLeftClose, PanelLeftOpen, Plus, SlidersHorizontal } from '@lucide/svelte'
   import CollectionTree from '../collections/CollectionTree.svelte'
   import RequestBuilder from '../requests/RequestBuilder.svelte'
   import EnvironmentSelector from './EnvironmentSelector.svelte'
@@ -9,6 +9,7 @@
   type RailTab = 'collections' | 'history' | 'variables'
 
   let railTab = $state<RailTab>('collections')
+  let railOpen = $state(true)
 
   function dispatch(name: string) {
     window.dispatchEvent(new CustomEvent(`900api:${name}`))
@@ -18,6 +19,9 @@
 <div class="flex h-full min-h-0 flex-col">
   <div class="relative flex h-12 items-center gap-2 border-b border-border bg-bg px-3">
     <div class="flex items-center gap-1">
+      <button class="rounded-md border border-border bg-surface p-2 text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => (railOpen = !railOpen)} aria-label={railOpen ? 'Hide collections, history and variables' : 'Show collections, history and variables'} aria-expanded={railOpen} aria-controls="workspace-rail" title={railOpen ? 'Hide sidebar' : 'Show sidebar'}>
+        {#if railOpen}<PanelLeftClose class="h-4 w-4" />{:else}<PanelLeftOpen class="h-4 w-4" />{/if}
+      </button>
       <button
         class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:bg-surface-hover hover:text-text"
         onclick={() => dispatch('new-request')}
@@ -25,26 +29,8 @@
         <Plus class="h-4 w-4" />
         <span>New</span>
       </button>
-      <button
-        class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:bg-surface-hover hover:text-text"
-        onclick={() => dispatch('import-curl')}
-      >
-        <Upload class="h-4 w-4" />
-        <span>Import</span>
-      </button>
-      <button
-        class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:bg-surface-hover hover:text-text"
-        onclick={() => dispatch('open-code-snippets')}
-      >
-        <Code2 class="h-4 w-4" />
-        <span>Code</span>
-      </button>
-      <button
-        class="flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-hover"
-        onclick={() => dispatch('send-request')}
-      >
-        <Send class="h-4 w-4" />
-        <span>Send</span>
+      <button class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => dispatch('try-local-request')}>
+        Try a local request
       </button>
     </div>
 
@@ -54,7 +40,7 @@
   </div>
 
   <div class="flex min-h-0 flex-1">
-    <aside class="flex w-80 min-w-64 max-w-96 flex-col border-r border-border bg-bg">
+    <aside id="workspace-rail" class="{railOpen ? 'flex' : 'hidden'} w-52 shrink-0 flex-col border-r lg:w-64 border-border bg-bg">
       <div class="grid grid-cols-3 border-b border-border">
         <button
           class="flex items-center justify-center gap-1.5 px-2 py-2 text-xs {railTab === 'collections' ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"

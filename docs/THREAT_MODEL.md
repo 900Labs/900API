@@ -17,7 +17,7 @@ The user controls target URLs, request data, imports, scripts, export destinatio
 
 ### Script access to the machine
 
-Imported or saved scripts could try to read files, start network requests, or interfere with the interface. Scripts run in a bounded Boa context shared by desktop and CLI. The context exposes only `api900.response` values and has no filesystem, network, DOM, process, or module API. Loop, recursion, and stack limits reduce denial-of-service risk from runaway scripts.
+Imported or saved scripts could try to read files, start network requests, or interfere with the interface. The desktop and CLI use a separate QuickJS worker process. The context exposes response values, logging, and assertions and has no filesystem, network, DOM, process, or module API. The worker bounds script input, engine heap and stack, and captured output. The parent terminates overdue workers.
 
 The limits do not make arbitrary scripts harmless. Users should review scripts before importing a collection.
 

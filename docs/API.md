@@ -46,6 +46,10 @@ const response = await invoke<ResponseData>('send_request', {
 
 `config.settings` controls request runtime behavior. Defaults are a 120000 ms request timeout, 30000 ms connect timeout, redirects enabled, SSL verification enabled, no proxy, and no shared local cookie jar. Setting `use_cookie_jar: true` opts into an in-memory app-local cookie jar shared by cookie-enabled REST requests during the current app session.
 
+When redirect following is enabled, same-origin redirects can be followed. Cross-origin redirects are followed only for plain GET and HEAD requests without credentials, custom headers, query data, a body, or a cookie jar. Sensitive requests return the redirect response so the caller can decide how to proceed. HTTPS downgrades also return the redirect response.
+
+The desktop command reserves `GET 900api://local-example/hello` for the built-in REST exercise. It sends HTTP to a temporary `127.0.0.1` listener on an OS-assigned port and returns a fixed `200 OK` JSON response. The example uses a dedicated HTTP client and skips configured headers, parameters, body, authentication, cookies, proxies, and redirects. A saved example keeps the reserved address, and each send starts its own listener. The CLI accepts ordinary HTTP and HTTPS API addresses for collection runs.
+
 ### `send_graphql`
 Sends a GraphQL query to a GraphQL endpoint.
 
@@ -351,7 +355,7 @@ const collection = await invoke<Collection>('import_collection_file', { path: '/
 ```
 
 ### `run_test_script`
-Runs a JavaScript test script in a sandboxed JS engine (boa) with access to `api900.response`. Scripts run without filesystem, network, DOM, `require`, `import`, or `process` access, and are bounded by loop, recursion, and stack limits.
+Runs a JavaScript test script in a bounded QuickJS worker with access to `api900.response`. The runtime has no APIs for filesystem, network, DOM, module loading, or process management.
 
 ```typescript
 const output = await invoke<ScriptOutput>('run_test_script', {
@@ -369,6 +373,8 @@ const output = await invoke<ScriptOutput>('run_test_script', {
 - `responseHeaders: string`  -  JSON string of response headers
 
 **Returns:** `ScriptOutput` with `logs: string[]`, `test_results: TestResult[]`, `error: string | null`
+
+Use `test(name, condition)` with a boolean or synchronous callback. A failed assertion produces a result with `passed: false` and fails the request test, including when `error` is empty. The worker caps script source, response data supplied to the script, and captured logs and assertions. A resource limit failure is reported as an error.
 
 **Script API:** The `api900` global object provides:
 - `api900.response.status`  -  HTTP status code (number)
