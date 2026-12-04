@@ -71,6 +71,79 @@ fn failing_saved_script_returns_exit_one_for_http_200() {
 }
 
 #[test]
+fn failed_post_response_assertion_returns_exit_one_for_http_200() {
+    let Some(output) = run_http_case(
+        "200 OK",
+        "test('status is 201', api900.response.status === 201);",
+        "failed-post-assertion",
+    ) else {
+        return;
+    };
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout)
+        .contains("Test script failed: status is 201: assertion failed"));
+}
+
+#[test]
+fn passing_post_response_assertion_returns_exit_zero() {
+    let Some(output) = run_http_case(
+        "200 OK",
+        "test('status and body match', () => api900.response.status === 200 && JSON.parse(api900.response.body).ok);",
+        "passed-post-assertion",
+    ) else {
+        return;
+    };
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed, 0 failed"));
+}
+
+#[test]
+fn failed_pre_request_assertion_stops_the_http_request() {
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("Loopback bind is not permitted in this test environment; test skipped");
+            return;
+        }
+        Err(error) => panic!("Could not start loopback test server: {error}"),
+    };
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let collection = serde_json::json!({
+        "name": "Pre-request assertion",
+        "requests": [{
+            "name": "Local request",
+            "method": "GET",
+            "url": format!("http://{address}/health"),
+            "pre_request_script": "test('preflight result', () => false);",
+            "settings": { "timeout_ms": 250 }
+        }]
+    });
+    let path = temp_collection_path("failed-pre-assertion");
+    std::fs::write(&path, serde_json::to_vec(&collection).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_900api"))
+        .args(["run", path.to_str().unwrap(), "--reporter", "json"])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result[0]["passed"], false);
+    assert_eq!(result[0]["status"], 0);
+    assert_eq!(
+        result[0]["error"],
+        "Pre-request script failed: preflight result: assertion failed"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 fn non_success_http_status_returns_exit_one() {
     let Some(output) = run_http_case("500 Internal Server Error", "", "http-failure") else {
         return;

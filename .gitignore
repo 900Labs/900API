@@ -37,3 +37,7 @@ docs/FULL_AUDIT_REPORT.md
 
 # CI / local artifacts
 release-assets/
+
+# Local project wiki and agent instructions
+/wiki/
+/AGENTS.override.md

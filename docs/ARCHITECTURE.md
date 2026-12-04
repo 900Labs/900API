@@ -13,7 +13,7 @@ Svelte interface
     -> filesystem -> explicit import, export, docs, and Git operations
 
 900API CLI
-  -> shared collection parser and Boa sandbox
+  -> shared collection parser and bounded script worker
     -> endpoint described by the collection
 ```
 
@@ -30,7 +30,7 @@ The frontend calls Rust commands through `src/lib/tauri.ts`. In a Tauri runtime,
 - `src-tauri/src/export/` and `src-tauri/src/import/`: portable formats and external format adapters
 - `src-tauri/src/sync/`: configured Git directory and Git command execution
 - `src-tauri/src/persistence.rs`: recoverable atomic writes for optional local JSON state
-- `crates/900api-core/`: versioned collection format and bounded Boa script runner shared by desktop and CLI
+- `crates/900api-core/`: versioned collection format and bounded script worker shared by desktop and CLI
 - `crates/900api-cli/`: headless collection runner, exports, and documentation generation
 
 ## Storage
@@ -72,13 +72,13 @@ Binary bodies and multipart file paths are rejected by the portable schema. Supp
 
 ## Script Runtime
 
-The desktop and CLI call the same bounded Boa runner. Scripts can read:
+The desktop and CLI start the same QuickJS script worker. Scripts can read:
 
 - `api900.response.status`
 - `api900.response.body`
 - `api900.response.headers`
 
-The runtime has no filesystem, network, DOM, `process`, `require`, or module access. Loop, recursion, and stack limits are set before evaluation. A thrown error fails the request test. Pre-request scripts use the same runtime with an empty response and status `0`.
+The JavaScript context has no filesystem, network, DOM, `process`, `require`, or module access. The worker limits script input, engine heap and stack, and captured output. The parent enforces an execution deadline and terminates an overdue worker. Failed `test()` assertions, unhandled errors, and scripting limit failures fail the runner. Pre-request scripts use the same runtime with an empty response and status `0`.
 
 ## Network Behavior
 
@@ -90,10 +90,10 @@ The runtime has no filesystem, network, DOM, `process`, `require`, or module acc
 
 The application does not include telemetry, hosted account sync, remote logging, automatic update checks, or a 900 Labs API dependency.
 
-Mock servers bind to `127.0.0.1` unless the user explicitly selects LAN exposure. TLS certificate validation is enabled by default. Per-request settings can change timeouts, redirects, proxy use, cookie persistence, and certificate verification.
+Mock servers bind to `127.0.0.1` unless the user explicitly selects LAN exposure. TLS certificate validation is enabled by default. Per-request settings can change timeouts, redirects, proxy use, cookie persistence, and certificate verification. REST and CLI keep requests with custom data on their original origin while following redirects. All built-in HTTP redirect policies stop HTTPS downgrades.
 
 ## Release Architecture
 
-CI runs the same `scripts/verify-local.sh` gate used by contributors. Tags matching `v*` start a Tauri matrix build for macOS arm64, macOS x86_64, Ubuntu 22.04, and Windows x86_64. The workflow publishes platform assets and a SHA-256 checksum file.
+CI runs the same `scripts/verify-local.sh` gate used by contributors. Tags matching `v*` start a read-only Tauri matrix build for macOS arm64, macOS x86_64, Ubuntu 22.04, and Windows x86_64. After assembly verifies the packages and creates SHA-256 checksums, a separate publish job verifies the draft before making it public.
 
 Repository signing secrets are not required for the first release. Without them, Windows and macOS artifacts are unsigned. macOS CI uses an ad-hoc identity for bundle integrity, not Apple notarization.

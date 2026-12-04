@@ -137,31 +137,20 @@ pub async fn run_test_suite(
     env_vars: &[crate::models::EnvironmentVariable],
 ) -> TestSuiteResult {
     if !suite.pre_request_script.trim().is_empty() {
-        match crate::scripting::run_test_script(&suite.pre_request_script, "", 0, "{}") {
-            Ok(output) => {
-                if let Some(error) = output.error {
-                    return TestSuiteResult {
-                        suite_id: suite.id.clone(),
-                        suite_name: suite.name.clone(),
-                        passed: false,
-                        assertions: vec![],
-                        response_status: 0,
-                        response_time_ms: 0,
-                        error: Some(format!("Pre-request script failed: {}", error)),
-                    };
-                }
-            }
-            Err(e) => {
-                return TestSuiteResult {
-                    suite_id: suite.id.clone(),
-                    suite_name: suite.name.clone(),
-                    passed: false,
-                    assertions: vec![],
-                    response_status: 0,
-                    response_time_ms: 0,
-                    error: Some(format!("Pre-request script failed: {}", e)),
-                };
-            }
+        let output =
+            crate::scripting::run_test_script(&suite.pre_request_script, "", 0, "{}").await;
+        if let Some(error) =
+            output.map_or_else(|error| Some(error.to_string()), |output| output.failure())
+        {
+            return TestSuiteResult {
+                suite_id: suite.id.clone(),
+                suite_name: suite.name.clone(),
+                passed: false,
+                assertions: vec![],
+                response_status: 0,
+                response_time_ms: 0,
+                error: Some(format!("Pre-request script failed: {error}")),
+            };
         }
     }
 
@@ -209,15 +198,15 @@ pub async fn run_test_suite(
     } else {
         let response_headers =
             serde_json::to_string(&response.headers).unwrap_or_else(|_| "{}".to_string());
-        match crate::scripting::run_test_script(
+        crate::scripting::run_test_script(
             &suite.test_script,
             &response.body,
             response.status,
             &response_headers,
-        ) {
-            Ok(output) => output.error.map(|e| format!("Test script failed: {}", e)),
-            Err(e) => Some(format!("Test script failed: {}", e)),
-        }
+        )
+        .await
+        .map_or_else(|error| Some(error.to_string()), |output| output.failure())
+        .map(|error| format!("Test script failed: {error}"))
     };
 
     let all_passed = assertion_results.iter().all(|r| r.passed) && script_error.is_none();

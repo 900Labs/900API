@@ -88,13 +88,49 @@ fragment TypeRef on __Type {
 "#;
 
 static SHARED_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+static PUBLIC_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 static COOKIE_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 static COOKIE_JAR: OnceLock<Arc<Jar>> = OnceLock::new();
 
+// Reqwest's redirect callback cannot remove arbitrary user-supplied headers.
+// Stop at the response instead of replaying them to a different origin.
+pub(crate) fn redirect_policy(allow_public_cross_origin: bool) -> redirect::Policy {
+    redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let previous = attempt
+            .previous()
+            .last()
+            .expect("redirect has a previous URL");
+        let next = attempt.url();
+        if !redirect_allowed(previous, next, allow_public_cross_origin) {
+            return attempt.stop();
+        }
+        attempt.follow()
+    })
+}
+
+fn redirect_allowed(previous: &url::Url, next: &url::Url, public: bool) -> bool {
+    !(previous.scheme() == "https" && next.scheme() != "https")
+        && (public || previous.origin() == next.origin())
+}
+
 fn get_client() -> Result<&'static Client, HttpError> {
-    SHARED_CLIENT
+    get_default_client(false)
+}
+
+fn get_default_client(public: bool) -> Result<&'static Client, HttpError> {
+    let cache = if public {
+        &PUBLIC_CLIENT
+    } else {
+        &SHARED_CLIENT
+    };
+    cache
         .get_or_init(|| {
             Client::builder()
+                .redirect(redirect_policy(public))
+                .referer(false)
                 .danger_accept_invalid_certs(false)
                 .pool_idle_timeout(Duration::from_secs(90))
                 .pool_max_idle_per_host(20)
@@ -116,6 +152,8 @@ fn get_cookie_client() -> Result<&'static Client, HttpError> {
     COOKIE_CLIENT
         .get_or_init(|| {
             Client::builder()
+                .redirect(redirect_policy(false))
+                .referer(false)
                 .cookie_provider(get_cookie_jar())
                 .danger_accept_invalid_certs(false)
                 .pool_idle_timeout(Duration::from_secs(90))
@@ -147,13 +185,18 @@ fn validate_settings(settings: &RequestSettings) -> Result<(), HttpError> {
 }
 
 fn build_client(settings: &RequestSettings) -> Result<Client, HttpError> {
+    build_client_for_request(settings, false)
+}
+
+fn build_client_for_request(settings: &RequestSettings, public: bool) -> Result<Client, HttpError> {
     validate_settings(settings)?;
 
     if settings == &RequestSettings::default() {
-        return Ok(get_client()?.clone());
+        return Ok(get_default_client(public)?.clone());
     }
 
-    if settings.use_cookie_jar
+    if !public
+        && settings.use_cookie_jar
         && settings.timeout_ms == RequestSettings::default().timeout_ms
         && settings.connect_timeout_ms == RequestSettings::default().connect_timeout_ms
         && settings.follow_redirects
@@ -164,6 +207,8 @@ fn build_client(settings: &RequestSettings) -> Result<Client, HttpError> {
     }
 
     let mut builder = Client::builder()
+        .redirect(redirect_policy(public))
+        .referer(false)
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(20)
         .timeout(Duration::from_millis(settings.timeout_ms))
@@ -200,8 +245,19 @@ pub enum HttpError {
 }
 
 pub async fn send_request(config: &RequestConfig) -> Result<ResponseData, HttpError> {
-    let client = build_client(&config.settings)?;
-
+    if config.url == "900api://local-example/hello" {
+        if !matches!(config.method, HttpMethod::GET) {
+            return Err(HttpError::RequestFailed(
+                "The local example only supports GET".to_string(),
+            ));
+        }
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|error| {
+                HttpError::RequestFailed(format!("Could not start local example: {error}"))
+            })?;
+        return send_local_example(listener).await;
+    }
     // Build URL with query params
     let mut url = url::Url::parse(&config.url)
         .map_err(|e| HttpError::InvalidUrl(format!("{}: {}", e, config.url)))?;
@@ -211,6 +267,25 @@ pub async fn send_request(config: &RequestConfig) -> Result<ResponseData, HttpEr
             url.query_pairs_mut().append_pair(&param.key, &param.value);
         }
     }
+
+    // Only a plain, bodyless GET/HEAD with no user-controlled headers, auth,
+    // cookies, query or URL credentials can be replayed across origins.
+    let public = matches!(config.method, HttpMethod::GET | HttpMethod::HEAD)
+        && matches!(config.body_type, BodyType::None)
+        && !config.settings.use_cookie_jar
+        && matches!(config.auth.auth_type, crate::models::AuthType::None)
+        && !config
+            .headers
+            .iter()
+            .any(|h| h.enabled && !h.key.is_empty())
+        && url.query().is_none()
+        && url.username().is_empty()
+        && url.password().is_none();
+    let client = if public {
+        build_client_for_request(&config.settings, true)?
+    } else {
+        build_client(&config.settings)?
+    };
 
     let method = match config.method {
         HttpMethod::GET => reqwest::Method::GET,
@@ -289,6 +364,42 @@ pub async fn send_request(config: &RequestConfig) -> Result<ResponseData, HttpEr
     let response = request.send().await?;
     let elapsed = start.elapsed();
 
+    response_data(response, elapsed).await
+}
+
+// The listener and server future are owned by this request, so dropping the request
+// future also closes the listener. No user request settings or credentials are used.
+async fn send_local_example(listener: tokio::net::TcpListener) -> Result<ResponseData, HttpError> {
+    let address = listener.local_addr().map_err(|error| {
+        HttpError::RequestFailed(format!("Could not inspect local example listener: {error}"))
+    })?;
+    let app = axum::Router::new().route(
+        "/hello",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({"example_message": "Hello from 900API", "example_source": "local"}))
+        }),
+    );
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let start = Instant::now();
+    let request = async {
+        let response = client.get(format!("http://{address}/hello")).send().await?;
+        response_data(response, start.elapsed()).await
+    };
+    let server = async { axum::serve(listener, app).await };
+    tokio::select! {
+        result = request => result,
+        result = server => Err(HttpError::RequestFailed(format!("Local example server stopped: {result:?}"))),
+    }
+}
+
+async fn response_data(
+    response: reqwest::Response,
+    elapsed: Duration,
+) -> Result<ResponseData, HttpError> {
     let status = response.status().as_u16();
     let status_text = response
         .status()
@@ -618,6 +729,150 @@ fn optional_string(value: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirect_decisions_block_downgrades_and_protect_origins() {
+        let secure = url::Url::parse("https://example.test/a").unwrap();
+        let same = url::Url::parse("https://example.test/b").unwrap();
+        let other = url::Url::parse("https://example.test:444/b").unwrap();
+        let downgrade = url::Url::parse("http://example.test/b").unwrap();
+        assert!(redirect_allowed(&secure, &same, false));
+        assert!(!redirect_allowed(&secure, &other, false));
+        assert!(redirect_allowed(&secure, &other, true));
+        assert!(!redirect_allowed(&secure, &downgrade, false));
+        assert!(!redirect_allowed(&secure, &downgrade, true));
+    }
+
+    #[tokio::test]
+    async fn redirects_preserve_same_origin_and_stop_sensitive_cross_origin() {
+        use axum::{routing::any, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_url = format!("http://{}/target", target.local_addr().unwrap());
+        let target_hits = hits.clone();
+        let target_app = Router::new().route(
+            "/target",
+            any(move |headers: axum::http::HeaderMap| {
+                let target_hits = target_hits.clone();
+                async move {
+                    target_hits.fetch_add(1, Ordering::SeqCst);
+                    assert!(!headers.contains_key("referer"));
+                    "ok"
+                }
+            }),
+        );
+        let target_task =
+            tokio::spawn(async move { axum::serve(target, target_app).await.unwrap() });
+        let source = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source_url = format!("http://{}", source.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/cross",
+                any(move || {
+                    let url = target_url.clone();
+                    async move {
+                        (
+                            axum::http::StatusCode::TEMPORARY_REDIRECT,
+                            [("location", url)],
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/same",
+                any(|| async {
+                    (
+                        axum::http::StatusCode::TEMPORARY_REDIRECT,
+                        [("location", "/end")],
+                    )
+                }),
+            )
+            .route("/end", any(|| async { "ok" }));
+        let source_task = tokio::spawn(async move { axum::serve(source, app).await.unwrap() });
+        let mut config: RequestConfig = serde_json::from_value(serde_json::json!({"method":"GET", "url":format!("{source_url}/cross"), "body_type":"none", "headers":[{"key":"x-api-key", "value":"dummy", "enabled":true}]})).unwrap();
+        assert_eq!(send_request(&config).await.unwrap().status, 307);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        config.settings.timeout_ms = 119_000;
+        assert_eq!(send_request(&config).await.unwrap().status, 307);
+        config.settings.use_cookie_jar = true;
+        assert_eq!(send_request(&config).await.unwrap().status, 307);
+        config.settings = RequestSettings {
+            use_cookie_jar: true,
+            ..RequestSettings::default()
+        };
+        assert_eq!(send_request(&config).await.unwrap().status, 307);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        config.headers.clear();
+        config.auth = serde_json::from_value(serde_json::json!({"auth_type":"api_key", "api_key":"dummy", "api_key_name":"key", "api_key_in":"query"})).unwrap();
+        assert_eq!(send_request(&config).await.unwrap().status, 307);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        config.auth = Default::default();
+        config.url = format!("{source_url}/cross?token=dummy");
+        assert_eq!(send_request(&config).await.unwrap().status, 307);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        config.url = format!("{source_url}/same");
+        assert_eq!(send_request(&config).await.unwrap().status, 200);
+        config.settings.follow_redirects = false;
+        assert_eq!(send_request(&config).await.unwrap().status, 307);
+        config.settings = RequestSettings::default();
+        config.headers.clear();
+        config.url = format!("{source_url}/cross");
+        assert_eq!(send_request(&config).await.unwrap().status, 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        source_task.abort();
+        target_task.abort();
+    }
+
+    #[tokio::test]
+    async fn local_example_serves_real_loopback_and_closes_listener() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let response = send_local_example(listener).await.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&response.body).unwrap()["example_source"],
+            "local"
+        );
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        tokio::net::TcpListener::bind(address).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_local_example_closes_listener() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut request = Box::pin(send_local_example(listener));
+        tokio::select! {
+            biased;
+            result = &mut request => panic!("request unexpectedly finished: {result:?}"),
+            _ = tokio::task::yield_now() => {},
+        }
+        drop(request);
+        tokio::net::TcpListener::bind(address).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_example_ignores_request_credentials_and_rejects_other_methods() {
+        let mut config: RequestConfig = serde_json::from_value(serde_json::json!({
+            "method": "GET", "url": "900api://local-example/hello", "body_type": "none",
+            "headers": [{"key": "bad header", "value": "secret", "enabled": true}],
+            "auth": {"auth_type": "bearer", "token": "secret"},
+            "settings": {"proxy_url": "invalid proxy", "use_cookie_jar": true}
+        }))
+        .unwrap();
+        assert_eq!(send_request(&config).await.unwrap().status, 200);
+        config.method = HttpMethod::POST;
+        assert!(send_request(&config)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("only supports GET"));
+    }
 
     #[test]
     fn test_default_settings_use_shared_client() {

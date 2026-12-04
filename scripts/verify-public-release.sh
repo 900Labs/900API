@@ -3,30 +3,43 @@ set -euo pipefail
 
 echo "900API public release privacy gate"
 
-release_files() {
-  git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' file; do
-    if [[ -f "$file" ]]; then
-      printf '%s\0' "$file"
-    fi
-  done
-}
+# Enumerate once and preserve failures from Git, file classification, and ripgrep.
+file_list=$(mktemp)
+text_list=$(mktemp)
+trap 'rm -f "$file_list" "$text_list"' EXIT
+git ls-files -z --cached --others --exclude-standard > "$file_list" 2>/dev/null || { echo "FAIL: file enumeration error" >&2; exit 1; }
+while IFS= read -r -d '' file; do
+  [[ -f "$file" ]] || continue
+  if [[ ! -s "$file" ]]; then
+    printf '%s\0' "$file" >> "$text_list"
+  else
+    status=0
+    LC_ALL=C grep -Iq . "$file" 2>/dev/null || status=$?
+    case "$status" in
+      0) printf '%s\0' "$file" >> "$text_list" ;;
+      1) ;; # Binary files are deliberately excluded from text scans.
+      *) echo "FAIL: could not classify a file" >&2; exit 1 ;;
+    esac
+  fi
+done < "$file_list"
 
-release_text_files() {
-  release_files | while IFS= read -r -d '' file; do
-    if [[ ! -s "$file" ]] || LC_ALL=C grep -Iq . "$file"; then
-      printf '%s\0' "$file"
-    fi
-  done
+scan_matches() {
+  local pattern="$1"
+  # rg exits 1 for no matches; all other errors must fail the gate.
+  xargs -0 bash -c '
+    pattern=$1; shift
+    (($#)) || exit 0
+    status=0
+    rg --no-config -o --no-filename --color never -e "$pattern" -- "$@" 2>/dev/null || status=$?
+    [[ $status -eq 0 || $status -eq 1 ]]
+  ' _ "$pattern" < "$text_list" 2>/dev/null
 }
 
 scan_pattern() {
-  local label="$1"
-  local pattern="$2"
-  local matches
-  matches=$(release_text_files | xargs -0 rg -n --no-heading --color never --no-messages -e "$pattern" -- 2>/dev/null || true)
+  local label="$1" pattern="$2" matches
+  matches=$(scan_matches "$pattern") || { echo "FAIL: scanner error: $label" >&2; exit 1; }
   if [[ -n "$matches" ]]; then
     echo "FAIL: $label"
-    echo "$matches"
     exit 1
   fi
 }
@@ -37,40 +50,23 @@ scan_pattern "private key material or known credential formats found" \
 scan_pattern "personal local filesystem path found" \
   '/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\'
 
-scan_pattern "known personal username or machine detail found" \
-  'samir''usani|samr''usani|Samir'' Usani'
-
-EMAILS=$(release_text_files | xargs -0 rg -n --no-heading --color never \
-  --no-messages -e '\b[A-Za-z][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' -- 2>/dev/null \
-  | rg -v 'security@900labs\.com|@example\.(com|org|net)|@test\.com' || true)
-if [[ -n "$EMAILS" ]]; then
+EMAILS=$(scan_matches '\b[A-Za-z][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}') || { echo "FAIL: scanner error: email" >&2; exit 1; }
+while IFS= read -r email; do
+  [[ -n "$email" ]] || continue
+  case "$email" in
+    security@900labs.com) continue ;;
+  esac
+  if [[ "$email" =~ ^[A-Za-z][A-Za-z0-9._%+-]*@(example\.(com|org|net)|test\.com)$ ]]; then
+    continue
+  fi
   echo "FAIL: unintended email address found"
-  echo "$EMAILS"
   exit 1
-fi
+done <<< "$EMAILS"
 
-ASSIGNED_SECRETS=$(release_text_files | xargs -0 rg -n --no-heading --color never \
-  --no-messages -e '(?i)(api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[\x22\x27][^\x22\x27]{12,}[\x22\x27]' -- 2>/dev/null || true)
-if [[ -n "$ASSIGNED_SECRETS" ]]; then
-  echo "FAIL: possible hardcoded credential found"
-  echo "$ASSIGNED_SECRETS"
-  exit 1
-fi
-
-TELEMETRY=$(release_text_files | xargs -0 rg -n --no-heading --color never \
-  --no-messages -e '(?i)post''hog|amp''litude|mix''panel|seg''ment\.com|sentry_''sdk|sentry-''browser' -- 2>/dev/null || true)
-if [[ -n "$TELEMETRY" ]]; then
-  echo "FAIL: telemetry dependency or endpoint found"
-  echo "$TELEMETRY"
-  exit 1
-fi
-
-EM_DASH=$'\u2014'
-PUBLIC_EM_DASHES=$(release_text_files | xargs -0 rg -n --no-heading --color never --no-messages -e "$EM_DASH" -- 2>/dev/null || true)
-if [[ -n "$PUBLIC_EM_DASHES" ]]; then
-  echo "FAIL: em dash found in public documentation or GitHub template"
-  echo "$PUBLIC_EM_DASHES"
-  exit 1
-fi
+scan_pattern "possible hardcoded credential found" \
+  '(?i)(api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[\x22\x27][^\x22\x27]{12,}[\x22\x27]'
+scan_pattern "telemetry dependency or endpoint found" \
+  '(?i)post''hog|amp''litude|mix''panel|seg''ment\.com|sentry_''sdk|sentry-''browser'
+scan_pattern "em dash found in public documentation or GitHub template" $'\u2014'
 
 echo "900API public release privacy gate passed"

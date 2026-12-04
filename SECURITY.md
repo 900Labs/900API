@@ -22,7 +22,8 @@ Avoid sending real customer data, production credentials, or unrelated personal 
 
 - API traffic goes directly from the local process to endpoints configured by the user.
 - The app has no hosted account service, telemetry, remote logging, or automatic crash reporting.
-- Pre-request and test scripts run in a bounded Boa context without filesystem, network, DOM, process, or module access.
+- Pre-request and test scripts run in a bounded QuickJS worker without filesystem, network, DOM, process, or module APIs.
+- Built-in HTTP transports stop cross-origin redirects for requests carrying credentials or custom request data and stop HTTPS-to-HTTP redirects.
 - Mock servers bind to `127.0.0.1` by default. LAN binding and permissive CORS require explicit settings.
 - HTTPS certificate verification is enabled by default but can be disabled per request.
 - Generated HTML documentation escapes user-controlled content.

@@ -418,14 +418,15 @@ pub async fn import_collection_file(
 }
 
 #[tauri::command]
-pub fn run_test_script(
+pub async fn run_test_script(
     script: String,
     response_body: String,
     response_status: u16,
     response_headers: String,
 ) -> Result<ScriptOutput, String> {
     crate::scripting::run_test_script(&script, &response_body, response_status, &response_headers)
-        .map_err(|e| e.to_string())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

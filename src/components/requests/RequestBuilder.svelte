@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '../../lib/tauri'
+  import { buildCurl } from '../../lib/curlExport'
   import { save } from '@tauri-apps/plugin-dialog'
   import {
     Code2,
@@ -95,7 +96,7 @@
 
   type ScriptOutput = {
     logs: string[]
-    test_results: unknown[]
+    test_results: { name: string; passed: boolean; message: string }[]
     error: string | null
   }
 
@@ -252,7 +253,7 @@
       collectionId,
       name: 'Untitled Request',
       method: 'GET',
-      url: 'https://jsonplaceholder.typicode.com/posts/1',
+      url: '',
       headers: [],
       params: [],
       bodyType: 'none',
@@ -351,11 +352,15 @@
   let showSaveDialog = $state(false)
   let saveName = $state('Untitled Request')
   let saveCollectionId = $state('')
+  let newCollectionName = $state('')
+  let savingRequest = $state(false)
+  let saveError = $state<string | null>(null)
   let collections = $state<Collection[]>([])
   let activeEnvVars = $state<{ key: string; value: string; enabled: boolean }[]>([])
   let showImportCurlDialog = $state(false)
   let curlInput = $state('')
   let importCurlError = $state<string | null>(null)
+  let curlError = $state<string | null>(null)
   let showCodeDialog = $state(false)
   let codeLanguage = $state<CodeLanguage>('curl')
   let responseExamples = $state<ResponseExample[]>([])
@@ -597,6 +602,17 @@
     applyDraft(draft)
   }
 
+  function openLocalExample() {
+    persistActiveDraft()
+    const draft = createBlankDraft()
+    draft.name = 'Local example'
+    draft.url = '900api://local-example/hello'
+    draft.dirty = true
+    requestTabs = [...requestTabs, draft]
+    activeRequestTabId = draft.tabId
+    applyDraft(draft)
+  }
+
   function duplicateActiveTab() {
     persistActiveDraft()
     const clone = {
@@ -744,12 +760,16 @@
       responseStatus,
       responseHeaders,
     })
-    if (output.error) {
-      throw new Error(`${label} script failed: ${output.error || 'unknown script error'}`)
+    if (output.error) throw new Error(`${label} script failed: ${output.error}`)
+
+    const failure = output.test_results.find((result) => !result.passed)
+    if (failure) {
+      throw new Error(`${label} script failed: ${failure.name}: ${failure.message}`)
     }
   }
 
   async function sendRequest() {
+    if (loading || !url.trim() || showSaveDialog) return
     loading = true
     error = null
     response = null
@@ -1173,30 +1193,18 @@
   }
 
   function buildCurlCommand(config: RequestConfig = buildCurrentRequestConfig()): string {
-    const lines = [`curl -X ${config.method} ${shellQuote(withQueryParams(config.url, requestParams(config)))}`]
-    lines.push(`  --max-time ${Math.ceil(config.settings.timeout_ms / 1000)}`)
-    lines.push(`  --connect-timeout ${Math.ceil(config.settings.connect_timeout_ms / 1000)}`)
-    if (config.settings.follow_redirects) lines.push('  -L')
-    if (!config.settings.verify_ssl) lines.push('  --insecure')
-    if (config.settings.proxy_url.trim()) lines.push(`  --proxy ${shellQuote(config.settings.proxy_url.trim())}`)
-    const configHeaders = requestHeaders(config)
-    if (config.auth.auth_type === 'basic' && (config.auth.username || config.auth.password)) {
-      lines.push(`  -u ${shellQuote(`${config.auth.username}:${config.auth.password}`)}`)
-    }
-    for (const header of configHeaders) {
-      lines.push(`  -H ${shellQuote(`${header.key}: ${header.value}`)}`)
-    }
-    if (bodyIsSendable(config)) {
-      const fields = requestBodyFields(config)
-      if (config.body_type === 'form_data') {
-        for (const field of fields) lines.push(`  --form ${shellQuote(`${field.key}=${field.value}`)}`)
-      } else if (config.body_type === 'x_www_form_urlencoded') {
-        for (const field of fields) lines.push(`  --data-urlencode ${shellQuote(`${field.key}=${field.value}`)}`)
-      } else {
-        lines.push(`  --data ${shellQuote(config.body)}`)
-      }
-    }
-    return lines.join(' \\\n')
+    const basic = config.auth.auth_type === 'basic' && (config.auth.username || config.auth.password)
+      ? `${config.auth.username}:${config.auth.password}` : null
+    return buildCurl({
+      method: config.method, url: withQueryParams(config.url, requestParams(config)),
+      headers: requestHeaders(config), fields: requestBodyFields(config), body: config.body,
+      bodyType: config.body_type, sendBody: bodyIsSendable(config),
+      hasParams: requestParams(config).some(row => row.enabled && row.key.trim()),
+      authType: config.auth.auth_type, basic,
+      timeout: config.settings.timeout_ms, connectTimeout: config.settings.connect_timeout_ms,
+      followRedirects: config.settings.follow_redirects, verifySsl: config.settings.verify_ssl,
+      proxy: config.settings.proxy_url,
+    })
   }
 
   function buildFetchSnippet(config: RequestConfig = buildCurrentRequestConfig()): string {
@@ -1347,7 +1355,8 @@
   }
 
   function copyGeneratedCode() {
-    navigator.clipboard.writeText(generatedCode()).catch((e) => console.error('[900api] clipboard write failed:', e))
+    try { navigator.clipboard.writeText(generatedCode()).catch((e) => console.error('[900api] clipboard write failed:', e)) }
+    catch (e) { curlError = e instanceof Error ? e.message : String(e) }
   }
 
   function openCodeDialog() {
@@ -1356,7 +1365,14 @@
   }
 
   function copyCurl() {
-    navigator.clipboard.writeText(buildCurlCommand()).catch((e) => console.error('[900api] clipboard write failed:', e))
+    try {
+      curlError = null
+      navigator.clipboard.writeText(buildCurlCommand()).catch((e) => { curlError = String(e) })
+    } catch (e) { curlError = e instanceof Error ? e.message : String(e) }
+  }
+
+  function displayedCode(): string {
+    try { return generatedCode() } catch (e) { return e instanceof Error ? e.message : String(e) }
   }
 
   function draftFromRequestConfig(config: RequestConfig, name: string, dirty = true): RequestDraft {
@@ -1701,16 +1717,21 @@
   async function openSaveDialog() {
     try {
       collections = await invoke<Collection[]>('list_collections')
-    } catch {
-      collections = []
+    } catch (e) {
+      error = `Could not load collections: ${String(e)}`
+      return
     }
     saveCollectionId = currentCollectionId || collections[0]?.id || ''
+    newCollectionName = collections.length === 0 && url === '900api://local-example/hello' ? 'Getting Started' : ''
+    saveError = null
     if (!saveName.trim()) saveName = `${method} ${url}`
     showSaveDialog = true
   }
 
   function saveOrPrompt() {
+    if (savingRequest || showSaveDialog) return
     if (currentRequestId && currentCollectionId && saveName.trim()) {
+      saveCollectionId = currentCollectionId
       saveRequest()
     } else {
       openSaveDialog()
@@ -1718,56 +1739,55 @@
   }
 
   async function saveRequest() {
-    if (!saveCollectionId || !saveName.trim()) return
-
-    const authConfigStr = JSON.stringify(buildAuthConfig())
-    const headersStr = JSON.stringify(headers)
-    const paramsStr = JSON.stringify(params)
-    const settingsStr = JSON.stringify(buildRequestSettings())
-
+    if (savingRequest || !saveName.trim() || (!saveCollectionId && !newCollectionName.trim())) return
+    savingRequest = true
+    saveError = null
+    const originId = activeRequestTabId
+    const draft = snapshotCurrentDraft()
+    const savedSnapshot = JSON.stringify(draft)
+    let targetCollectionId = saveCollectionId
+    let savedId = draft.requestId
+    const payload = {
+      name: draft.name.trim(), method: draft.method, url: draft.url,
+      headers: JSON.stringify(draft.headers), params: JSON.stringify(draft.params),
+      bodyType: draft.bodyType, body: draft.body, authType: draft.authType,
+      authConfig: JSON.stringify(buildAuthConfig()), preRequestScript: draft.preRequestScript,
+      testScript: draft.testScript, settings: JSON.stringify(buildRequestSettings()),
+    }
     try {
-      if (currentRequestId) {
-        await invoke('update_request', {
-          id: currentRequestId,
-          name: saveName.trim(),
-          method,
-          url,
-          headers: headersStr,
-          params: paramsStr,
-          bodyType,
-          body,
-          authType,
-          authConfig: authConfigStr,
-          preRequestScript,
-          testScript,
-          settings: settingsStr,
-        })
-      } else {
-        const req = await invoke<{ id: string }>('create_request', {
-          collectionId: saveCollectionId,
-          name: saveName.trim(),
-          method,
-          url,
-          headers: headersStr,
-          params: paramsStr,
-          bodyType,
-          body,
-          authType,
-          authConfig: authConfigStr,
-          preRequestScript,
-          testScript,
-          settings: settingsStr,
-        })
-        currentRequestId = req.id
+      if (!targetCollectionId) {
+        const collection = await invoke<Collection>('create_collection', { name: newCollectionName.trim(), parentId: null })
+        collections = [...collections, collection]
+        targetCollectionId = collection.id
+        saveCollectionId = collection.id
+        window.dispatchEvent(new CustomEvent('900api:collections-changed'))
       }
-      currentCollectionId = saveCollectionId
-      currentDirty = false
+      if (savedId) {
+        await invoke('update_request', { id: savedId, ...payload })
+      } else {
+        const req = await invoke<{ id: string }>('create_request', { collectionId: targetCollectionId, ...payload })
+        savedId = req.id
+      }
+      if (activeRequestTabId === originId) persistActiveDraft()
+      const index = requestTabs.findIndex((tab) => tab.tabId === originId)
+      if (index !== -1) {
+        const current = requestTabs[index]
+        const unchanged = JSON.stringify(current) === savedSnapshot
+        requestTabs[index] = { ...current, requestId: savedId, collectionId: targetCollectionId, dirty: unchanged ? false : current.dirty }
+        requestTabs = requestTabs
+        if (activeRequestTabId === originId) {
+          currentRequestId = savedId
+          currentCollectionId = targetCollectionId
+          if (unchanged) currentDirty = false
+        }
+      }
       showSaveDialog = false
-      persistActiveDraft()
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
-      error = String(e)
-      persistActiveDraft()
+      saveError = String(e)
+      if (!showSaveDialog && activeRequestTabId === originId) error = String(e)
+    } finally {
+      savingRequest = false
     }
   }
 
@@ -1822,16 +1842,18 @@
   $effect(() => {
     const newRequestHandler = (event: Event) => {
       const detail = (event as CustomEvent<{ collectionId?: string }>).detail
-      newRequestTab(detail?.collectionId ?? null)
+      if (!showSaveDialog) newRequestTab(detail?.collectionId ?? null)
     }
+    const localHandler = () => { if (!showSaveDialog) openLocalExample() }
     const sendHandler = () => sendRequest()
     const saveHandler = () => saveOrPrompt()
-    const duplicateHandler = () => duplicateActiveTab()
-    const closeHandler = () => closeRequestTab()
-    const historyHandler = (event: Event) => openHistoryEntry((event as CustomEvent<HistoryEntry>).detail)
+    const duplicateHandler = () => { if (!showSaveDialog) duplicateActiveTab() }
+    const closeHandler = () => { if (!showSaveDialog) closeRequestTab() }
+    const historyHandler = (event: Event) => { if (!showSaveDialog) openHistoryEntry((event as CustomEvent<HistoryEntry>).detail) }
     const importCurlHandler = () => openImportCurlDialog()
     const codeSnippetsHandler = () => openCodeDialog()
 
+    window.addEventListener('900api:try-local-request', localHandler)
     window.addEventListener('900api:new-request', newRequestHandler)
     window.addEventListener('900api:send-request', sendHandler)
     window.addEventListener('900api:save-request', saveHandler)
@@ -1843,6 +1865,7 @@
     return () => {
       unsubLoad()
       unsubEnv()
+      window.removeEventListener('900api:try-local-request', localHandler)
       window.removeEventListener('900api:new-request', newRequestHandler)
       window.removeEventListener('900api:send-request', sendHandler)
       window.removeEventListener('900api:save-request', saveHandler)
@@ -1883,13 +1906,6 @@
   </div>
 
   <div class="flex items-center gap-2 border-b border-border p-3">
-    <input
-      type="text"
-      class="w-52 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium outline-none focus:border-accent"
-      bind:value={saveName}
-      oninput={markDirty}
-      placeholder="Request name"
-    />
     <select
       class="rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium {methodColors[method]}"
       bind:value={method}
@@ -1926,10 +1942,40 @@
       title="Save to collection"
     >
       <Save class="h-4 w-4" />
+      Save
     </button>
   </div>
 
-  <div class="flex border-b border-border">
+  <div class="flex items-center gap-2 border-b border-border px-3 py-1">
+    <span class="text-xs text-text-muted">Name</span>
+    <input
+      type="text"
+      class="min-w-0 w-36 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium outline-none focus:border-accent"
+      bind:value={saveName}
+      oninput={markDirty}
+      aria-label="Request name"
+      placeholder="Request name"
+    />
+    {#if url === '900api://local-example/hello'}<span class="text-xs text-text-muted">Send to try locally.</span>{/if}
+    <div class="ml-auto flex shrink-0 items-center">
+      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={openImportCurlDialog} title="Import cURL">
+        <Upload class="h-3.5 w-3.5" />
+        Import
+      </button>
+      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={openCodeDialog} title="Generate code snippets">
+        <Code2 class="h-3.5 w-3.5" />
+        Code
+      </button>
+      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={copyCurl} title="Copy cURL">
+        <FileCode2 class="h-3.5 w-3.5" />
+        cURL
+      </button>
+    </div>
+  </div>
+
+  {#if curlError}<div role="alert" class="px-4 py-2 text-xs text-warning">{curlError}</div>{/if}
+
+  <div class="flex shrink-0 overflow-x-auto border-b border-border">
     {#each configTabs as tab (tab)}
       <button
         class="px-4 py-2 text-sm transition-colors {configTab === tab ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
@@ -1953,18 +1999,7 @@
         {/if}
       </button>
     {/each}
-    <button class="ml-auto flex items-center gap-1 px-3 py-2 text-xs text-text-muted hover:text-text" onclick={openImportCurlDialog} title="Import cURL">
-      <Upload class="h-3.5 w-3.5" />
-      Import
-    </button>
-    <button class="flex items-center gap-1 px-3 py-2 text-xs text-text-muted hover:text-text" onclick={openCodeDialog} title="Generate code snippets">
-      <Code2 class="h-3.5 w-3.5" />
-      Code
-    </button>
-    <button class="flex items-center gap-1 px-3 py-2 text-xs text-text-muted hover:text-text" onclick={copyCurl} title="Copy cURL">
-      <FileCode2 class="h-3.5 w-3.5" />
-      cURL
-    </button>
+
   </div>
 
   {#if envSuggestions.length > 0}
@@ -1978,7 +2013,7 @@
   {/if}
 
   <div class="flex min-h-0 flex-1 flex-col">
-    <div class="min-h-56 flex-1 overflow-y-auto p-3">
+    <div class="min-h-20 flex-1 overflow-y-auto p-3">
       {#if configTab === 'params'}
         <div class="space-y-2">
           {#each params as param, i (i)}
@@ -2285,7 +2320,7 @@
           {/each}
         </div>
       </div>
-      <div class="h-80 overflow-y-auto border-t border-border bg-surface p-3">
+      <div class="min-h-40 flex-1 overflow-auto border-t border-border bg-surface p-3">
         {#if responseTab === 'body'}
           <div class="mb-3 flex flex-wrap items-center gap-2">
             <div class="flex rounded border border-border bg-bg p-0.5">
@@ -2476,10 +2511,10 @@
 </div>
 
 {#if showSaveDialog}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" role="button" tabindex="0" onclick={() => (showSaveDialog = false)} onkeydown={(e) => e.key === 'Escape' && (showSaveDialog = false)}>
-    <div class="w-96 rounded-lg border border-border bg-bg p-6 shadow-xl" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-      <h3 class="mb-4 text-lg font-medium">Save Request</h3>
-      <div class="space-y-3">
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" role="button" tabindex="0" onclick={() => { if (!savingRequest) showSaveDialog = false }} onkeydown={(e) => { if (e.key === 'Escape' && !savingRequest) showSaveDialog = false }}>
+    <div class="w-96 rounded-lg border border-border bg-bg p-6 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="save-request-title" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape' && !savingRequest) showSaveDialog = false; e.stopPropagation() }}>
+      <h3 id="save-request-title" class="mb-4 text-lg font-medium">Save Request</h3>
+      <fieldset class="space-y-3" disabled={savingRequest}>
         <div>
           <label for="save-name-input" class="mb-1 block text-xs font-medium text-text-muted">Name</label>
           <input id="save-name-input" type="text" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveName} placeholder="Request name" />
@@ -2487,23 +2522,28 @@
         <div>
           <label for="save-collection-select" class="mb-1 block text-xs font-medium text-text-muted">Collection</label>
           <select id="save-collection-select" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveCollectionId}>
+            <option value="">Create a new collection</option>
             {#each collectionOptions as option (option.id)}
               <option value={option.id}>{option.label}</option>
             {/each}
           </select>
         </div>
-        {#if collectionOptions.length === 0}
-          <p class="text-xs text-warning">Create a collection before saving requests.</p>
+        {#if !saveCollectionId}
+          <div>
+            <label for="new-collection-name" class="mb-1 block text-xs font-medium text-text-muted">New collection name</label>
+            <input id="new-collection-name" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={newCollectionName} placeholder="Collection name" />
+          </div>
         {/if}
+        {#if saveError}<p class="text-sm text-error">{saveError}</p>{/if}
         <div class="flex justify-end gap-2 pt-2">
-          <button class="rounded-md border border-border bg-surface px-4 py-2 text-sm text-text-muted hover:text-text" onclick={() => (showSaveDialog = false)}>
+          <button class="rounded-md border border-border bg-surface px-4 py-2 text-sm text-text-muted hover:text-text" onclick={() => (showSaveDialog = false)} disabled={savingRequest}>
             Cancel
           </button>
-          <button class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" onclick={saveRequest} disabled={!saveName.trim() || !saveCollectionId}>
+          <button class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" onclick={saveRequest} disabled={savingRequest || !saveName.trim() || (!saveCollectionId && !newCollectionName.trim())}>
             {currentRequestId ? 'Update' : 'Save'}
           </button>
         </div>
-      </div>
+      </fieldset>
     </div>
   </div>
 {/if}
@@ -2574,7 +2614,7 @@
           {/each}
         </select>
       </div>
-      <pre class="min-h-80 overflow-auto rounded border border-border bg-surface p-3 font-mono text-sm">{generatedCode()}</pre>
+      <pre class="min-h-80 overflow-auto rounded border border-border bg-surface p-3 font-mono text-sm">{displayedCode()}</pre>
       <div class="mt-4 flex justify-end gap-2">
         <button class="rounded-md border border-border bg-surface px-4 py-2 text-sm text-text-muted hover:text-text" onclick={() => (showCodeDialog = false)}>
           Close

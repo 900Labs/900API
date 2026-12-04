@@ -1,5 +1,9 @@
+mod curl_export;
+#[cfg(test)]
+mod redirect_tests;
+
 use api900_core::format::{parse_collection, CollectionFile, KeyValue, RequestItem};
-use api900_core::scripting::run_test_script;
+use api900_core::scripting::{run_script_worker_if_requested, run_test_script};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -93,8 +97,12 @@ struct TestResult {
     time_ms: u64,
 }
 
+fn main() -> ExitCode {
+    run_script_worker_if_requested().unwrap_or_else(run_cli)
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn run_cli() -> ExitCode {
     let cli = Cli::parse();
 
     match cli.command {
@@ -174,17 +182,21 @@ async fn run_collection(
         }
     }
 
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .connect_timeout(Duration::from_secs(30))
-        .pool_idle_timeout(Duration::from_secs(90))
-        .pool_max_idle_per_host(20)
-        .tcp_nodelay(true)
-        .build()
-    {
-        Ok(client) => client,
-        Err(e) => {
-            eprintln!("Error building HTTP client: {}", e);
+    let build_client = |allow_public_cross_origin| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .connect_timeout(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(20)
+            .tcp_nodelay(true)
+            .referer(false)
+            .redirect(redirect_policy(allow_public_cross_origin))
+            .build()
+    };
+    let (sensitive_client, public_client) = match (build_client(false), build_client(true)) {
+        (Ok(sensitive), Ok(public)) => (sensitive, public),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("Error building HTTP client: {}", error);
             return ExitCode::from(2);
         }
     };
@@ -192,7 +204,7 @@ async fn run_collection(
     let mut all_passed = true;
 
     for req in &collection.requests {
-        let result = execute_request(&client, req, &env_vars).await;
+        let result = execute_request(&sensitive_client, &public_client, req, &env_vars).await;
         let passed = result.passed;
         if !passed {
             all_passed = false;
@@ -393,22 +405,54 @@ fn optional_u64_setting(
         .transpose()
 }
 
+fn redirect_policy(allow_public_cross_origin: bool) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        let previous = attempt
+            .previous()
+            .last()
+            .expect("redirect has a previous URL");
+        let next = attempt.url();
+        if (previous.scheme() == "https" && next.scheme() != "https")
+            || (previous.origin() != next.origin() && !allow_public_cross_origin)
+        {
+            return attempt.stop();
+        }
+        attempt.follow()
+    })
+}
+
+fn is_public_request(req: &RequestItem, url: &reqwest::Url) -> bool {
+    matches!(req.method.to_ascii_uppercase().as_str(), "GET" | "HEAD")
+        && matches!(req.auth_type.as_str(), "" | "none")
+        && !req
+            .headers
+            .iter()
+            .any(|header| header.enabled && !header.key.is_empty())
+        && !req
+            .params
+            .iter()
+            .any(|param| param.enabled && !param.key.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && req.body_type == "none"
+        && req.body.is_empty()
+}
+
 async fn execute_request(
-    client: &reqwest::Client,
+    sensitive_client: &reqwest::Client,
+    public_client: &reqwest::Client,
     req: &RequestItem,
     env_vars: &[EnvironmentVariableFile],
 ) -> TestResult {
-    if let Ok(output) = run_test_script(&req.pre_request_script, "", 0, "{}") {
-        if let Some(error) = output.error {
-            return failed_result(req, 0, 0, format!("Pre-request script failed: {error}"));
-        }
-    } else {
-        return failed_result(
-            req,
-            0,
-            0,
-            "Pre-request script could not be executed".to_string(),
-        );
+    if let Some(error) = run_test_script(&req.pre_request_script, "", 0, "{}")
+        .await
+        .map_or_else(|error| Some(error.to_string()), |output| output.failure())
+    {
+        return failed_result(req, 0, 0, format!("Pre-request script failed: {error}"));
     }
 
     let resolved_url = resolve_variables(&req.url, env_vars);
@@ -441,6 +485,11 @@ async fn execute_request(
         return failed_result(req, 0, 0, error);
     }
 
+    let client = if is_public_request(req, &url) {
+        public_client
+    } else {
+        sensitive_client
+    };
     let mut request = client.request(method, url.clone());
 
     for h in &req.headers {
@@ -514,9 +563,9 @@ async fn execute_request(
     if !(200..300).contains(&status) {
         errors.push(format!("Expected 2xx, got {status}"));
     }
-    match run_test_script(&req.test_script, &body, status, &headers_json) {
+    match run_test_script(&req.test_script, &body, status, &headers_json).await {
         Ok(output) => {
-            if let Some(error) = output.error {
+            if let Some(error) = output.failure() {
                 errors.push(format!("Test script failed: {error}"));
             }
         }
@@ -707,23 +756,29 @@ fn export_collection(
         "curl" => {
             let mut curls = Vec::new();
             for r in &collection.requests {
-                let mut cmd = format!("curl -X {} {}", r.method, shell_quote(&r.url));
-                for h in &r.headers {
-                    if h.enabled {
-                        cmd.push_str(&format!(
-                            " -H {}",
-                            shell_quote(&format!("{}: {}", h.key, h.value))
-                        ));
+                let request = curl_export::Request {
+                    method: &r.method,
+                    url: &r.url,
+                    headers: r
+                        .headers
+                        .iter()
+                        .filter(|h| h.enabled)
+                        .map(|h| curl_export::Header {
+                            key: &h.key,
+                            value: &h.value,
+                        })
+                        .collect(),
+                    body: &r.body,
+                };
+                match curl_export::render(&request) {
+                    Ok(command) => curls.push(command),
+                    Err(error) => {
+                        eprintln!("Cannot export request: {}", error);
+                        return ExitCode::from(2);
                     }
                 }
-                if !r.body.is_empty() {
-                    cmd.push_str(&format!(" -d {}", shell_quote(&r.body)));
-                }
-                curls.push(format!("# {}", r.name));
-                curls.push(cmd);
-                curls.push(String::new());
             }
-            curls.join("\n")
+            format!("# POSIX shell\n{}", curls.join("\n\n"))
         }
         _ => {
             eprintln!("Unknown format: {}. Supported: postman, curl", format);
@@ -766,10 +821,6 @@ fn html_escape(s: &str) -> String {
         }
     }
     escaped
-}
-
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn method_class(method: &str) -> &'static str {
@@ -966,14 +1017,6 @@ mod tests {
         assert_eq!(
             html_escape("<script>alert(\"x\")</script>"),
             "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"
-        );
-    }
-
-    #[test]
-    fn test_shell_quote_handles_single_quotes() {
-        assert_eq!(
-            shell_quote("https://example.com/a'b"),
-            "'https://example.com/a'\\''b'"
         );
     }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity'
   import { invoke } from '../../lib/tauri'
   import { open, save } from '@tauri-apps/plugin-dialog'
   import {
@@ -53,7 +54,7 @@
 
   let collections = $state<Collection[]>([])
   let requests = $state<Record<string, SavedRequest[]>>({})
-  let expanded = $state<Set<string>>(new Set())
+  const expanded = new SvelteSet<string>()
   let loading = $state(true)
   let newCollectionName = $state('')
   let newCollectionParentId = $state<string | null>(null)
@@ -121,7 +122,6 @@
     contextMenu = null
     if (parentId) {
       expanded.add(parentId)
-      expanded = expanded
     }
   }
 
@@ -180,7 +180,6 @@
     } else {
       expanded.add(id)
     }
-    expanded = expanded
   }
 
   function loadRequest(req: SavedRequest) {
@@ -406,7 +405,6 @@
       }
       dragItem = null
       expanded.add(targetId)
-      expanded = expanded
       await loadCollections()
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
