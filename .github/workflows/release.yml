@@ -169,6 +169,32 @@ jobs:
               exit 1
             fi
           done < artifact-paths.txt
+      # A dispatch can run this workflow against an older tag without the overlay.
+      - name: Build and stage offline Windows installer
+        if: matrix.platform == 'windows-latest' && hashFiles('src-tauri/tauri.offline.conf.json') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          normal="release-packages/900API_${version}_x64-setup.exe"
+          expected="900API_${version}_x64-setup.exe"
+          generated_paths=()
+          while IFS= read -r path; do
+            [[ "${path##*/}" != "$expected" ]] || generated_paths+=("$path")
+          done < artifact-paths.txt
+          test "${#generated_paths[@]}" -eq 1 || { echo "Expected exactly one standard NSIS output path" >&2; exit 1; }
+          generated="${generated_paths[0]}"
+          offline="release-packages/900API_${version}_x64-offline-setup.exe"
+          test -s "$normal"
+          test ! -e "$offline"
+          normal_hash="$(sha256sum "$normal")"
+          # Remove the first generated installer so an old file cannot pass as a new build.
+          rm -f "$generated"
+          npm run tauri -- bundle --bundles nsis --config src-tauri/tauri.offline.conf.json --ci
+          test -s "$generated" || { echo "Missing or empty offline installer: $generated" >&2; exit 1; }
+          test "$(sha256sum "$normal")" = "$normal_hash" || { echo "Standard installer was overwritten" >&2; exit 1; }
+          cp -n "$generated" "$offline"
+          test -s "$offline"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: packages-${{ matrix.target }}

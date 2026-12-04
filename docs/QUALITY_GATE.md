@@ -42,12 +42,12 @@ On macOS:
 npm run tauri:build:dmg
 ```
 
-The deterministic DMG helper is provided for local builds. The GitHub release workflow uses Tauri Action for platform packaging.
+The deterministic DMG helper is provided for local builds. The GitHub release workflow uses Tauri Action for standard platform packaging and builds the offline NSIS installer separately on Windows x64.
 
 After all release build jobs finish, the workflow runs:
 
 ```bash
-npm run validate:release-assets -- release-assets v0.2.1
+npm run validate:release-assets -- release-assets <release-tag>
 ```
 
 The validator requires exactly one nonempty canonical file for each package type:
@@ -59,8 +59,9 @@ The validator requires exactly one nonempty canonical file for each package type
 - `900API-<version>-<rpm release>.x86_64.rpm`
 - `900API_<version>_x64_<locale>.msi`
 - `900API_<version>_x64-setup.exe`
+- `900API_<version>_x64-offline-setup.exe`
 
-The package set may also contain nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives. The workflow generates `SHA256SUMS.txt` after assembly. A separate publish job verifies the completed draft and its checksums before making it public. Every stale, duplicate, differently named, or unexpected package fails validation. Installation and upgrade use separate platform smoke tests.
+The package set may also contain nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives. The workflow generates `SHA256SUMS.txt` after assembly. A separate publish job verifies the completed draft and its checksums before making it public. Every stale, duplicate, differently named, or unexpected package fails validation. Use the [platform smoke tests](PUBLIC_RELEASE.md#install-and-upgrade-smoke-test) to verify installation, offline setup, and upgrades.
 
 ## Review Standard
 

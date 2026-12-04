@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Cancel a REST request from its tab and send again immediately.
+- Windows x64 offline setup package with the Microsoft Edge WebView2 Evergreen Standalone Installer bundled.
+- A localized REST welcome screen with actions to try the local example, import a collection, or start a request.
+
+### Fixed
+
+- Keep delayed REST responses, errors, and script results in the tab that started the request.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

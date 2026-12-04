@@ -24,6 +24,12 @@ Do not create the tag if any required check fails.
 3. Install and launch the candidate using the same profile. Confirm the candidate version and check that the saved collection, request, and environment still open with their values intact.
 4. Launch a fresh installation with an empty profile and verify the app can create and persist a test request. Record the platform, package format, versions, and results.
 
+### Windows x64 Offline Setup
+
+On a connected machine, take the candidate `900API_<version>_x64-offline-setup.exe` and verify it against the release checksum. Transfer the verified installer to a disposable Windows x64 machine or VM without the WebView2 Runtime. Disconnect that machine from the network before starting setup. Install 900API, then use **Try offline** in REST, send the sample, save it in a collection, and restart and send it again. Record the Windows version, installer checksum, and results.
+
+The offline setup embeds the WebView2 Evergreen Standalone Installer. The smaller setup EXE and MSI use the standard WebView2 installation mode, which can download WebView2 when needed.
+
 ## Tag Workflow
 
 Tags matching `v*` trigger `.github/workflows/release.yml`. The workflow can also be started manually for an existing tag. The quality job checks out only the explicit `refs/tags/<tag>` namespace, verifies the version metadata, resolves the tag to one immutable commit SHA, and exports that SHA. Later jobs check out that SHA. The workflow rechecks the tag against the same SHA before using the package set and before promoting a draft.
@@ -44,6 +50,7 @@ Build jobs have read-only repository permissions and upload workflow artifacts. 
 - `900API-<version>-<rpm release>.x86_64.rpm`
 - `900API_<version>_x64_<locale>.msi`
 - `900API_<version>_x64-setup.exe`
+- `900API_<version>_x64-offline-setup.exe` for releases built with the offline installer configuration
 
 The assembled packages may also contain nonempty current-version `aarch64.app.tar.gz` and `x64.app.tar.gz` archives with the `900API_` prefix. Stale, duplicate, differently named, and unexpected packages fail validation. Assembly generates `SHA256SUMS.txt`. A separate job with release write access uploads the full set to a draft, downloads it for package and checksum verification, then makes the verified draft public. If a run fails while uploading or verifying, the draft remains available for a retry.
 
@@ -58,7 +65,7 @@ git push origin v0.3.0
 
 The control tower owns these commands and all GitHub settings changes.
 
-To rerun an existing tag, open the Release workflow in GitHub Actions, choose **Run workflow**, and enter the existing tag such as `v0.3.0`. The workflow rebuilds and validates the packages. For an already-public release, it preserves the published assets. For an unpublished draft, it can replace the draft assets and retry verification and publication.
+To rerun an existing tag, open the Release workflow in GitHub Actions, choose **Run workflow**, and enter the existing tag such as `v0.3.0`. The workflow rebuilds and validates the package set defined by that tag. For an already-public release, it preserves the published assets. For an unpublished draft, it can replace the draft assets and retry verification and publication.
 
 ## Verify a Download
 

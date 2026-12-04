@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { tick } from 'svelte'
+  import Welcome from '../workspace/Welcome.svelte'
+  import { t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
   import { buildCurl } from '../../lib/curlExport'
   import { save } from '@tauri-apps/plugin-dialog'
@@ -165,10 +168,15 @@
     responseCompareExampleId: string
     response: ResponseData
     error: string | null
+    loading: boolean
+    scriptExecutionMessage: string | null
     dirty: boolean
   }
 
-  let { embedded = false }: { embedded?: boolean } = $props()
+  let { embedded = false, emptyCollections = false, onImport = () => {} }: { embedded?: boolean; emptyCollections?: boolean; onImport?: () => void } = $props()
+  let welcomeDismissed = $state(false)
+  let requestUrlInput = $state<HTMLInputElement>()
+  let sendButton = $state<HTMLButtonElement>()
 
   const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
   const bodyTypes: RequestConfig['body_type'][] = ['none', 'json', 'form_data', 'x_www_form_urlencoded', 'raw']
@@ -294,6 +302,8 @@
       responseCompareExampleId: '',
       response: null,
       error: null,
+      loading: false,
+      scriptExecutionMessage: null,
       dirty: false,
     }
   }
@@ -520,6 +530,8 @@
       responseCompareExampleId,
       response,
       error,
+      loading,
+      scriptExecutionMessage,
       dirty: currentDirty,
     }
   }
@@ -578,11 +590,12 @@
     responseCompareExampleId = draft.responseCompareExampleId
     response = draft.response
     error = draft.error
+    loading = draft.loading
+    scriptExecutionMessage = draft.scriptExecutionMessage
     currentDirty = draft.dirty
     responseExamples = []
     responseExamplesError = null
     responseActionMessage = null
-    scriptExecutionMessage = null
   }
 
   function switchRequestTab(tabId: string) {
@@ -602,15 +615,25 @@
     applyDraft(draft)
   }
 
-  function openLocalExample() {
+  async function openLocalExample() {
+    const replaceInitial = !welcomeDismissed && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty
+    welcomeDismissed = true
     persistActiveDraft()
     const draft = createBlankDraft()
     draft.name = 'Local example'
     draft.url = '900api://local-example/hello'
     draft.dirty = true
-    requestTabs = [...requestTabs, draft]
+    requestTabs = replaceInitial ? [draft] : [...requestTabs, draft]
     activeRequestTabId = draft.tabId
     applyDraft(draft)
+    await tick()
+    if (activeRequestTabId === draft.tabId) sendButton?.focus()
+  }
+
+  async function startFirstRequest() {
+    welcomeDismissed = true
+    await tick()
+    requestUrlInput?.focus()
   }
 
   function duplicateActiveTab() {
@@ -626,6 +649,8 @@
       responseSearch: '',
       responseCompareExampleId: '',
       error: null,
+      loading: false,
+      scriptExecutionMessage: null,
     }
     requestTabs = [...requestTabs, clone]
     activeRequestTabId = clone.tabId
@@ -633,6 +658,7 @@
   }
 
   function closeRequestTab(tabId: string = activeRequestTabId) {
+    cancelAttempt(tabId)
     if (requestTabs.length === 1) {
       const draft = createBlankDraft()
       requestTabs = [draft]
@@ -768,42 +794,79 @@
     }
   }
 
+  // Each attempt belongs to its original tab, even while another tab is selected.
+  const attempts = new Map<string, { id: string; cancelled: boolean }>()
+
+  function updateAttempt(tabId: string, attempt: { id: string; cancelled: boolean }, patch: Partial<RequestDraft>) {
+    if (attempt.cancelled || attempts.get(tabId) !== attempt) return
+    const index = requestTabs.findIndex((tab) => tab.tabId === tabId)
+    if (index < 0) return
+    if (activeRequestTabId === tabId) {
+      if ('response' in patch) response = patch.response ?? null
+      if ('error' in patch) error = patch.error ?? null
+      if ('loading' in patch) loading = patch.loading ?? false
+      if ('scriptExecutionMessage' in patch) scriptExecutionMessage = patch.scriptExecutionMessage ?? null
+      if (patch.response && responseBodyMode === 'preview' && !contentTypeFromHeaders(patch.response.headers).includes('html')) responseBodyMode = 'formatted'
+      persistActiveDraft()
+    } else {
+      requestTabs[index] = { ...requestTabs[index], ...patch }
+      if (patch.response && requestTabs[index].responseBodyMode === 'preview' && !contentTypeFromHeaders(patch.response.headers).includes('html')) requestTabs[index].responseBodyMode = 'formatted'
+    }
+  }
+
+  function cancelAttempt(tabId: string) {
+    const attempt = attempts.get(tabId)
+    if (!attempt) return
+    // Invalidate immediately; IPC cancellation may complete later.
+    updateAttempt(tabId, attempt, { loading: false, response: null, error: $t('request.cancelled'), scriptExecutionMessage: null })
+    attempt.cancelled = true
+    attempts.delete(tabId)
+    void invoke('cancel_rest_request', { requestId: attempt.id }).catch(() => {})
+  }
+
   async function sendRequest() {
     if (loading || !url.trim() || showSaveDialog) return
-    loading = true
-    error = null
-    response = null
+    const tabId = activeRequestTabId
+    const attempt = { id: newId(), cancelled: false }
+    attempts.set(tabId, attempt)
+    // Capture every input before any asynchronous work can switch tabs or edit values.
+    const config = buildCurrentRequestConfig()
+    config.headers = cloneRows(config.headers)
+    config.params = cloneRows(config.params)
+    const environmentVariables = cloneRows(activeEnvVars)
+    const preScript = preRequestScript
+    const postScript = testScript
     responseActionMessage = null
-    scriptExecutionMessage = null
-
+    updateAttempt(tabId, attempt, { loading: true, error: null, response: null, scriptExecutionMessage: null })
+    let sent = false
     try {
-      const config = buildCurrentRequestConfig()
-      await runWorkbenchScript('Pre-request', preRequestScript)
-
-      response = await invoke<ResponseData>('send_request', {
+      await invoke('prepare_rest_request', { requestId: attempt.id })
+      if (attempt.cancelled) return
+      await runWorkbenchScript('Pre-request', preScript)
+      if (attempt.cancelled) return
+      sent = true
+      const result = await invoke<ResponseData>('send_request', {
         config,
-        environmentVariables: activeEnvVars.length > 0 ? activeEnvVars : undefined,
+        environmentVariables: environmentVariables.length > 0 ? environmentVariables : undefined,
+        requestId: attempt.id,
       })
-      if (response) {
-        await runWorkbenchScript(
-          'Test',
-          testScript,
-          response.body,
-          response.status,
-          JSON.stringify(response.headers),
-        )
-        if (preRequestScript.trim() || testScript.trim()) {
-          scriptExecutionMessage = 'Scripts completed in the Rust sandbox.'
+      window.dispatchEvent(new CustomEvent('900api:history-changed'))
+      if (attempt.cancelled) return
+      updateAttempt(tabId, attempt, { response: result })
+      if (result) {
+        await runWorkbenchScript('Test', postScript, result.body, result.status, JSON.stringify(result.headers))
+        if (attempt.cancelled) return
+        if (preScript.trim() || postScript.trim()) {
+          updateAttempt(tabId, attempt, { scriptExecutionMessage: 'Scripts completed in the Rust sandbox.' })
         }
       }
-      if (responseBodyMode === 'preview' && getContentType() !== 'html') responseBodyMode = 'formatted'
-      persistActiveDraft()
-      window.dispatchEvent(new CustomEvent('900api:history-changed'))
     } catch (e) {
-      error = String(e)
-      persistActiveDraft()
+      updateAttempt(tabId, attempt, { error: String(e) })
     } finally {
-      loading = false
+      // Also releases a registration that completed after the first cancel.
+      if (!sent) void invoke('cancel_rest_request', { requestId: attempt.id }).catch(() => {})
+      updateAttempt(tabId, attempt, { loading: false })
+      if (attempts.get(tabId) === attempt) attempts.delete(tabId)
     }
   }
 
@@ -1701,6 +1764,7 @@
   }
 
   function loadFromStore(data: SavedRequestData) {
+    welcomeDismissed = true
     persistActiveDraft()
     const existing = requestTabs.find((tab) => tab.requestId === data.id)
     if (existing) {
@@ -1809,6 +1873,7 @@
   let collectionOptions = $derived(flattenCollectionOptions())
 
   function openHistoryEntry(entry: HistoryEntry) {
+    welcomeDismissed = true
     persistActiveDraft()
     let draft: RequestDraft | null = null
     try {
@@ -1842,11 +1907,14 @@
   $effect(() => {
     const newRequestHandler = (event: Event) => {
       const detail = (event as CustomEvent<{ collectionId?: string }>).detail
-      if (!showSaveDialog) newRequestTab(detail?.collectionId ?? null)
+      if (!showSaveDialog) {
+        if (!welcomeDismissed && emptyCollections && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty && !detail?.collectionId) void startFirstRequest()
+        else { welcomeDismissed = true; newRequestTab(detail?.collectionId ?? null) }
+      }
     }
     const localHandler = () => { if (!showSaveDialog) openLocalExample() }
-    const sendHandler = () => sendRequest()
-    const saveHandler = () => saveOrPrompt()
+    const sendHandler = () => { welcomeDismissed = true; sendRequest() }
+    const saveHandler = () => { welcomeDismissed = true; saveOrPrompt() }
     const duplicateHandler = () => { if (!showSaveDialog) duplicateActiveTab() }
     const closeHandler = () => { if (!showSaveDialog) closeRequestTab() }
     const historyHandler = (event: Event) => { if (!showSaveDialog) openHistoryEntry((event as CustomEvent<HistoryEntry>).detail) }
@@ -1878,6 +1946,9 @@
   })
 </script>
 
+{#if embedded && emptyCollections && !welcomeDismissed && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty}
+  <Welcome onOffline={openLocalExample} {onImport} onNew={startFirstRequest} />
+{:else}
 <div class="flex h-full min-h-0 flex-col {embedded ? '' : 'bg-bg'}">
   <datalist id="env-variable-suggestions">
     {#each envSuggestions as suggestion (suggestion)}
@@ -1919,22 +1990,25 @@
       type="text"
       class="min-w-0 flex-1 rounded-md border border-border bg-surface px-3 py-2 text-sm font-mono outline-none focus:border-accent"
       placeholder="https://api.example.com/endpoint"
+      bind:this={requestUrlInput}
       bind:value={url}
       list="env-variable-suggestions"
       oninput={markDirty}
       onkeydown={(e) => e.key === 'Enter' && sendRequest()}
     />
     <button
-      class="flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
-      onclick={sendRequest}
-      disabled={loading || !url.trim()}
+      class="flex items-center gap-2 rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 {loading ? 'border-border bg-surface hover:bg-surface-hover' : 'border-transparent bg-accent text-white hover:bg-accent-hover'}"
+      bind:this={sendButton}
+      onclick={() => loading ? cancelAttempt(activeRequestTabId) : sendRequest()}
+      disabled={!loading && !url.trim()}
     >
       {#if loading}
         <LoaderCircle class="h-4 w-4 animate-spin" />
+        {$t('common.cancel')}
       {:else}
         <Send class="h-4 w-4" />
+        {$t('common.send')}
       {/if}
-      Send
     </button>
     <button
       class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-text-muted transition-colors hover:text-text"
@@ -1942,7 +2016,7 @@
       title="Save to collection"
     >
       <Save class="h-4 w-4" />
-      Save
+      {$t('common.save')}
     </button>
   </div>
 
@@ -1956,7 +2030,7 @@
       aria-label="Request name"
       placeholder="Request name"
     />
-    {#if url === '900api://local-example/hello'}<span class="text-xs text-text-muted">Send to try locally.</span>{/if}
+    {#if url === '900api://local-example/hello'}<span class="text-xs text-text-muted">{$t('welcome.sendHint')}</span>{/if}
     <div class="ml-auto flex shrink-0 items-center">
       <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={openImportCurlDialog} title="Import cURL">
         <Upload class="h-3.5 w-3.5" />
@@ -2509,6 +2583,8 @@
     {/if}
   </div>
 </div>
+
+{/if}
 
 {#if showSaveDialog}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" role="button" tabindex="0" onclick={() => { if (!savingRequest) showSaveDialog = false }} onkeydown={(e) => { if (e.key === 'Escape' && !savingRequest) showSaveDialog = false }}>

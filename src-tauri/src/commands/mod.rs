@@ -14,12 +14,116 @@ pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+// A prepared request is claimed exactly once. Removing its entry is the
+// linearization point for cancellation or completion.
+#[derive(Default)]
+pub struct RestRequests(std::sync::Mutex<std::collections::HashMap<String, RestEntry>>);
+
+struct RestEntry {
+    sender: tokio::sync::oneshot::Sender<()>,
+    receiver: Option<tokio::sync::oneshot::Receiver<()>>,
+    token: std::sync::Arc<()>,
+}
+
+struct RestClaim<'a> {
+    requests: &'a RestRequests,
+    id: String,
+    token: std::sync::Arc<()>,
+}
+
+impl RestRequests {
+    fn prepare(&self, id: String) -> Result<(), String> {
+        let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if id.is_empty() || requests.contains_key(&id) {
+            return Err("Invalid or already prepared request ID".into());
+        }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        requests.insert(
+            id,
+            RestEntry {
+                sender,
+                receiver: Some(receiver),
+                token: std::sync::Arc::new(()),
+            },
+        );
+        Ok(())
+    }
+
+    fn claim(
+        &self,
+        id: &str,
+    ) -> Result<(RestClaim<'_>, tokio::sync::oneshot::Receiver<()>), String> {
+        let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = requests
+            .get_mut(id)
+            .ok_or("Request was canceled or not prepared")?;
+        let receiver = entry.receiver.take().ok_or("Request ID already claimed")?;
+        Ok((
+            RestClaim {
+                requests: self,
+                id: id.into(),
+                token: entry.token.clone(),
+            },
+            receiver,
+        ))
+    }
+
+    fn cancel(&self, id: &str) -> bool {
+        let entry = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        if let Some(entry) = entry {
+            let _ = entry.sender.send(());
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl RestClaim<'_> {
+    fn finish(&self) -> bool {
+        let mut requests = self.requests.0.lock().unwrap_or_else(|e| e.into_inner());
+        if requests
+            .get(&self.id)
+            .is_some_and(|entry| std::sync::Arc::ptr_eq(&entry.token, &self.token))
+        {
+            requests.remove(&self.id);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Drop for RestClaim<'_> {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+#[tauri::command]
+pub fn prepare_rest_request(
+    state: tauri::State<'_, AppState>,
+    request_id: String,
+) -> Result<(), String> {
+    state.rest_requests.prepare(request_id)
+}
+
+#[tauri::command]
+pub fn cancel_rest_request(state: tauri::State<'_, AppState>, request_id: String) -> bool {
+    state.rest_requests.cancel(&request_id)
+}
+
 #[tauri::command]
 pub async fn send_request(
     state: tauri::State<'_, AppState>,
     config: RequestConfig,
     environment_variables: Option<Vec<EnvironmentVariable>>,
+    request_id: Option<String>,
 ) -> Result<ResponseData, String> {
+    let claimed = request_id
+        .as_deref()
+        .map(|id| state.rest_requests.claim(id))
+        .transpose()?;
     let request_snapshot = serde_json::to_string(&config).unwrap_or_else(|_| "{}".to_string());
 
     // Resolve environment variables if provided
@@ -44,9 +148,7 @@ pub async fn send_request(
     let method_str = resolved_config.method.to_string();
     let url_str = resolved_config.url.clone();
 
-    let response = http::send_request(&resolved_config)
-        .await
-        .map_err(|e| e.to_string())?;
+    let response = send_rest(&resolved_config, claimed).await?;
 
     // Log to history
     if let Some(ref db) = *state.db.lock().unwrap_or_else(|e| e.into_inner()) {
@@ -61,6 +163,27 @@ pub async fn send_request(
     }
 
     Ok(response)
+}
+
+async fn send_rest(
+    resolved_config: &RequestConfig,
+    claimed: Option<(RestClaim<'_>, tokio::sync::oneshot::Receiver<()>)>,
+) -> Result<ResponseData, String> {
+    if let Some((claim, mut canceled)) = claimed {
+        let result = tokio::select! {
+            biased;
+            _ = &mut canceled => return Err("Request canceled".into()),
+            result = http::send_request(resolved_config) => result,
+        };
+        if !claim.finish() {
+            return Err("Request canceled".into());
+        }
+        result.map_err(|e| e.to_string())
+    } else {
+        http::send_request(resolved_config)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
@@ -930,4 +1053,83 @@ pub async fn import_openapi(
     with_db(&state, |db| {
         db.import_requests_collection(&name, description.as_deref(), &requests)
     })
+}
+
+#[cfg(test)]
+mod rest_cancel_tests {
+    use super::*;
+
+    #[test]
+    fn cancel_before_claim_and_duplicate_claim_are_safe() {
+        let requests = RestRequests::default();
+        requests.prepare("one".into()).unwrap();
+        assert!(requests.prepare("one".into()).is_err());
+        assert!(requests.cancel("one"));
+        assert!(requests.claim("one").is_err());
+        requests.prepare("two".into()).unwrap();
+        let (claim, _) = requests.claim("two").unwrap();
+        assert!(requests.claim("two").is_err());
+        assert!(claim.finish());
+        assert!(!requests.cancel("two"));
+        assert!(requests.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_claim_cannot_remove_reused_id() {
+        let requests = RestRequests::default();
+        requests.prepare("id".into()).unwrap();
+        let (claim, _) = requests.claim("id").unwrap();
+        assert!(requests.cancel("id"));
+        requests.prepare("id".into()).unwrap();
+        drop(claim);
+        assert!(requests.cancel("id"));
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_body_and_cleans_up() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                .await
+                .unwrap();
+            ready_tx.send(()).unwrap();
+            let mut byte = [0; 1];
+            tokio::time::timeout(std::time::Duration::from_secs(3), socket.read(&mut byte))
+                .await
+                .unwrap()
+        });
+        let requests = RestRequests::default();
+        requests.prepare("body".into()).unwrap();
+        let claim = requests.claim("body").unwrap();
+        let config: RequestConfig = serde_json::from_value(serde_json::json!({
+            "method": "GET", "url": format!("http://{addr}/"), "body_type": "none"
+        }))
+        .unwrap();
+        let (result, ()) = tokio::join!(send_rest(&config, Some(claim)), async {
+            ready_rx.await.unwrap();
+            assert!(requests.cancel("body"));
+        });
+        assert!(result.is_err());
+        let closed = server.await.unwrap();
+        assert!(
+            matches!(closed, Ok(0))
+                || closed.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
+        );
+        assert!(requests.0.lock().unwrap().is_empty());
+    }
 }

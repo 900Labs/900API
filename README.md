@@ -37,7 +37,9 @@ Multipart file parts and binary request bodies are not currently supported. This
 
 Download the latest published build for your operating system from [GitHub Releases](https://github.com/900Labs/900API/releases/latest). Release packages cover macOS arm64 and Intel DMGs, Linux AppImage, Debian, and RPM, plus Windows MSI and setup packages. Each completed release includes `SHA256SUMS.txt`.
 
-Before publishing a new release, the workflow requires exactly one nonempty canonical 900API file for each of the seven package types and verifies the draft download against its generated checksums. Current-version macOS app archives may also be included. Installation and upgrade behavior use separate platform smoke tests.
+When the release includes a Windows x64 `-offline-setup.exe`, choose it to install on a computer that cannot download Microsoft Edge WebView2. Download it once on a connected computer and copy it to the target computer. Choose the smaller setup EXE or MSI for a connected machine or one that already has WebView2.
+
+Before publishing a new release, the workflow checks the expected packages and verifies the draft download against its generated checksums. Current-version macOS app archives may also be included. Installation and upgrade behavior use separate platform smoke tests.
 
 The first public CI builds are unsigned. Windows SmartScreen and macOS Gatekeeper may warn before opening them. macOS builds use an ad-hoc identity so downloaded test builds are not treated as damaged, but they are not Apple-notarized. See [Public Releases](docs/PUBLIC_RELEASE.md) for verification and platform notes.
 
@@ -70,7 +72,7 @@ npm run tauri:build
 
 Use a source build containing this feature or 900API `v0.3.0` or later.
 
-1. Open **REST** in the desktop app and choose **Try a local request**.
+1. Open **REST** in the desktop app and choose **Try offline**. In `v0.3.0`, the toolbar calls this **Try a local request**.
 2. Select **Send**. The built-in example returns `200 OK` and a JSON body from your own computer.
 3. Select **Save** and choose a collection. If this is your first collection, keep the suggested **Getting Started** name or enter your own, then select **Save** again.
 
@@ -84,6 +86,8 @@ You can reopen the saved example and send it again in the desktop app. The comma
 4. Select **Send**.
 5. Review the response status, time, headers, and body.
 6. Select **Save** to add the request to a collection.
+
+While a request is running, choose **Cancel** to stop waiting and send again. You can switch tabs while a request runs and return to the original tab to see its result.
 
 For low-bandwidth use, choose a small endpoint for the first test. 900API does not contact a 900 Labs service during this flow.
 

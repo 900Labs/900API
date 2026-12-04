@@ -41,6 +41,7 @@ const response = await invoke<ResponseData>('send_request', {
 **Parameters:**
 - `config: RequestConfig`  -  the request configuration
 - `environmentVariables?: EnvironmentVariable[]`  -  optional env vars for `{{var}}` resolution in URL, headers, params, body, and auth fields
+- `requestId?: string`  -  optional ID reserved by `prepare_rest_request` to make this send cancellable
 
 **Returns:** `ResponseData` with `status`, `status_text`, `headers`, `body`, `time_ms`, `size_bytes`
 
@@ -49,6 +50,23 @@ const response = await invoke<ResponseData>('send_request', {
 When redirect following is enabled, same-origin redirects can be followed. Cross-origin redirects are followed only for plain GET and HEAD requests without credentials, custom headers, query data, a body, or a cookie jar. Sensitive requests return the redirect response so the caller can decide how to proceed. HTTPS downgrades also return the redirect response.
 
 The desktop command reserves `GET 900api://local-example/hello` for the built-in REST exercise. It sends HTTP to a temporary `127.0.0.1` listener on an OS-assigned port and returns a fixed `200 OK` JSON response. The example uses a dedicated HTTP client and skips configured headers, parameters, body, authentication, cookies, proxies, and redirects. A saved example keeps the reserved address, and each send starts its own listener. The CLI accepts ordinary HTTP and HTTPS API addresses for collection runs.
+
+### `prepare_rest_request` and `cancel_rest_request`
+
+Reserve a fresh ID before sending, then pass that ID to `send_request` once. To abandon a reservation or interrupt an HTTP request, invoke `cancel_rest_request` with that ID.
+
+```typescript
+const requestId = crypto.randomUUID()
+await invoke('prepare_rest_request', { requestId })
+// Start the send and handle its response or error.
+void invoke<ResponseData>('send_request', { config, requestId })
+  .then(showResponse, showError)
+
+// From the Cancel handler:
+await invoke<boolean>('cancel_rest_request', { requestId })
+```
+
+Cancellation returns `true` when it claims an active reservation or send. This stops local processing of the HTTP request and its response body. The remote server may already have processed the request. When HTTP has already completed, cancellation returns `false` and the completed request may appear in local history.
 
 ### `send_graphql`
 Sends a GraphQL query to a GraphQL endpoint.

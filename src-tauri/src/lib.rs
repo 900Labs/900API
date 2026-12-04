@@ -22,6 +22,7 @@ use tauri::Manager;
 
 pub struct AppState {
     pub db: Mutex<Option<db::Database>>,
+    pub rest_requests: commands::RestRequests,
     pub ws_manager: websocket::WsManager,
     pub sse_manager: sse::SseManager,
     pub mock_manager: mock::MockManager,
@@ -39,6 +40,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             db: Mutex::new(None),
+            rest_requests: commands::RestRequests::default(),
             ws_manager: websocket::create_ws_manager(),
             sse_manager: sse::create_sse_manager(),
             mock_manager: mock::create_mock_manager(),
@@ -85,6 +87,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
             commands::send_request,
+            commands::prepare_rest_request,
+            commands::cancel_rest_request,
             commands::send_graphql,
             commands::introspect_graphql_schema,
             commands::list_collections,

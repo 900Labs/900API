@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { tick } from 'svelte'
+  import { invoke } from '../../lib/tauri'
+  import { t } from '../../lib/i18n'
   import { Clock, FolderTree, PanelLeftClose, PanelLeftOpen, Plus, SlidersHorizontal } from '@lucide/svelte'
   import CollectionTree from '../collections/CollectionTree.svelte'
   import RequestBuilder from '../requests/RequestBuilder.svelte'
@@ -10,6 +13,25 @@
 
   let railTab = $state<RailTab>('collections')
   let railOpen = $state(true)
+  let emptyCollections = $state(false)
+
+  async function checkCollections() {
+    try { emptyCollections = (await invoke<unknown[]>('list_collections')).length === 0 }
+    catch { emptyCollections = false }
+  }
+
+  $effect(() => {
+    checkCollections()
+    window.addEventListener('900api:collections-changed', checkCollections)
+    return () => window.removeEventListener('900api:collections-changed', checkCollections)
+  })
+
+  async function importCollection() {
+    railOpen = true
+    railTab = 'collections'
+    await tick()
+    dispatch('import-collection')
+  }
 
   function dispatch(name: string) {
     window.dispatchEvent(new CustomEvent(`900api:${name}`))
@@ -30,7 +52,7 @@
         <span>New</span>
       </button>
       <button class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => dispatch('try-local-request')}>
-        Try a local request
+        {$t('welcome.offline')}
       </button>
     </div>
 
@@ -66,18 +88,17 @@
       </div>
 
       <div class="min-h-0 flex-1">
-        {#if railTab === 'collections'}
-          <CollectionTree embedded />
-        {:else if railTab === 'history'}
+        <div class={railTab === 'collections' ? 'h-full' : 'hidden'}><CollectionTree embedded /></div>
+        {#if railTab === 'history'}
           <HistoryPanel />
-        {:else}
+        {:else if railTab === 'variables'}
           <EnvironmentPanel />
         {/if}
       </div>
     </aside>
 
     <section class="min-w-0 flex-1">
-      <RequestBuilder embedded />
+      <RequestBuilder embedded {emptyCollections} onImport={importCollection} />
     </section>
   </div>
 </div>

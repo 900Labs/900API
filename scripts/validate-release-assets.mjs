@@ -49,6 +49,10 @@ function requiredArtifacts(version) {
       name: 'Windows setup executable',
       pattern: new RegExp(`^900API_${escapedVersion}_x64-setup\\.exe$`),
     },
+    {
+      name: 'Windows offline setup executable',
+      pattern: new RegExp(`^900API_${escapedVersion}_x64-offline-setup\\.exe$`),
+    },
   ]
 }
 

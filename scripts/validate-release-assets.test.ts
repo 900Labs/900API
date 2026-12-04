@@ -12,6 +12,7 @@ const requiredArtifacts = [
   ['RPM package', '900API-0.2.1-1.x86_64.rpm'],
   ['Windows MSI', '900API_0.2.1_x64_en-US.msi'],
   ['Windows setup executable', '900API_0.2.1_x64-setup.exe'],
+  ['Windows offline setup executable', '900API_0.2.1_x64-offline-setup.exe'],
 ] as const
 
 const optionalArchives = [
@@ -44,7 +45,7 @@ describe('release artifact validation', () => {
     const result = validateReleaseAssets(directory, 'v0.2.1')
 
     expect(result.version).toBe('0.2.1')
-    expect(result.validated).toHaveLength(7)
+    expect(result.validated).toHaveLength(8)
     expect(result.optionalArchives).toEqual(optionalArchives)
   })
 
@@ -107,6 +108,24 @@ describe('release artifact validation', () => {
 
     expect(() => validateReleaseAssets(directory, '0.2.1')).toThrow(
       'Windows MSI artifact is empty',
+    )
+  })
+
+  it('rejects an empty offline installer', () => {
+    writeArtifacts('900API_0.2.1_x64-offline-setup.exe')
+    writeFileSync(join(directory, '900API_0.2.1_x64-offline-setup.exe'), '')
+
+    expect(() => validateReleaseAssets(directory, '0.2.1')).toThrow(
+      'Windows offline setup executable artifact is empty',
+    )
+  })
+
+  it('rejects a stale offline installer alongside the current set', () => {
+    writeArtifacts()
+    writeFileSync(join(directory, '900API_0.2.0_x64-offline-setup.exe'), 'stale')
+
+    expect(() => validateReleaseAssets(directory, '0.2.1')).toThrow(
+      'Unexpected release asset: 900API_0.2.0_x64-offline-setup.exe',
     )
   })
 
