@@ -31,7 +31,7 @@
   ]
 
   let showLocaleMenu = $state(false)
-  let appVersion = $state('0.2.2')
+  let appVersion = $state('0.3.0')
 
   invoke<string>('get_app_version')
     .then((version) => (appVersion = version))

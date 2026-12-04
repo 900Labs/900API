@@ -9,7 +9,7 @@
 3. Run `npm audit --audit-level=high`.
 4. Run `cargo audit` and review every warning.
 5. Build and open a native bundle, then run a fresh install and upgrade smoke test in an isolated profile.
-6. Confirm the version is `0.2.2` in npm and its lockfile, all Rust packages and their lockfile entries, Tauri configuration, visible app fallbacks, and the changelog.
+6. Confirm the intended version agrees across npm and its lockfile, all Rust packages and their lockfile entries, Tauri configuration, visible app fallbacks, and the changelog.
 7. Review README, support, security, contribution, issue, and pull request text as it appears on GitHub.
 8. Confirm repository About text and topics match `docs/GITHUB_METADATA.md`.
 9. Confirm CI passes on the release commit.
@@ -52,13 +52,13 @@ This validates the release artifact set and confirms that the expected package f
 Create the annotated tag only from the reviewed release commit:
 
 ```bash
-git tag -a v0.2.2 -m "900API 0.2.2"
-git push origin v0.2.2
+git tag -a v0.3.0 -m "900API 0.3.0"
+git push origin v0.3.0
 ```
 
 The control tower owns these commands and all GitHub settings changes.
 
-To rerun an existing tag, open the Release workflow in GitHub Actions, choose **Run workflow**, and enter the existing tag such as `v0.2.2`. The workflow rebuilds and validates the packages. For an already-public release, it preserves the published assets. For an unpublished draft, it can replace the draft assets and retry verification and publication.
+To rerun an existing tag, open the Release workflow in GitHub Actions, choose **Run workflow**, and enter the existing tag such as `v0.3.0`. The workflow rebuilds and validates the packages. For an already-public release, it preserves the published assets. For an unpublished draft, it can replace the draft assets and retry verification and publication.
 
 ## Verify a Download
 

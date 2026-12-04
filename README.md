@@ -68,7 +68,7 @@ npm run tauri:build
 
 ### Try It Offline
 
-Use a source build or a release that lists the local request exercise in its notes. The published `v0.2.2` release predates this feature.
+Use a source build containing this feature or 900API `v0.3.0` or later.
 
 1. Open **REST** in the desktop app and choose **Try a local request**.
 2. Select **Send**. The built-in example returns `200 OK` and a JSON body from your own computer.
