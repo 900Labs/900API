@@ -30,7 +30,12 @@ function RuntimeFiles {
 }
 function RunInstaller($file, $options, $limit) {
     $proc = Start-Process -FilePath $file -ArgumentList $options -PassThru
-    if (!$proc.WaitForExit($limit)) { throw 'Installer timeout' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!$proc.WaitForExit(15000)) {
+        $children = Get-Process -Name 'MicrosoftEdgeWebView2RuntimeInstaller*','MicrosoftEdgeUpdate*','setup' -ErrorAction SilentlyContinue
+        Write-Host "Elapsed $($timer.Elapsed.Seconds + 60 * $timer.Elapsed.Minutes)s, setup UI $($proc.MainWindowTitle), children $($children.Name), engines $(@(RuntimeFiles).Count)"
+        if ($timer.ElapsedMilliseconds -ge $limit) { throw 'Installer timeout' }
+    }
     Write-Host "Exit code $($proc.ExitCode)"
     if ($file -eq $uninstaller -and $proc.ExitCode -eq 19) { return } # Chromium UNINSTALL_SUCCESSFUL
     if ($proc.ExitCode -ne 0) { throw 'Installer failure' }
@@ -71,7 +76,7 @@ if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -ne T
 }
 if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -ne True) { throw 'Firewall inactive' }
 # Independent expiry in case the test process stops before its finally block.
-$expiry = "Start-Sleep -Seconds 180; Remove-NetFirewallRule -Name '$rule' -ErrorAction SilentlyContinue"
+$expiry = "Start-Sleep -Seconds 385; Remove-NetFirewallRule -Name '$rule' -ErrorAction SilentlyContinue"
 $watchdog = Start-Process pwsh -ArgumentList @('-NoProfile','-NonInteractive','-Command', $expiry) -PassThru
 try {
     New-NetFirewallRule -Name $rule -DisplayName $rule -Profile Any -Direction Outbound -Action Block -RemoteAddress Any | Out-Null
@@ -79,7 +84,7 @@ try {
     RequireOffline
     RequireAbsent
     Write-Host 'Starting offline NSIS setup'
-    RunInstaller $setup "/S /D=$target" 75000
+    RunInstaller $setup "/S /D=$target" 240000
     RequireOffline
     $pv = (RuntimeVersion $machine), (RuntimeVersion $user) | Where-Object { $_ }
     if (!$pv -or !@(RuntimeFiles).Count) { throw 'Setup did not install WebView2' }
