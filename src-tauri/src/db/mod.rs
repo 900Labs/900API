@@ -585,14 +585,7 @@ impl Database {
         self.conn.query_row(
             "SELECT id, collection_id, name, method, url, headers, params, body_type, body, auth_type, auth_config, pre_request_script, test_script, settings, sort_order, created_at, updated_at FROM requests WHERE id = ?1",
             params![id],
-            |row| Ok(crate::models::SavedRequest {
-                id: row.get(0)?, collection_id: row.get(1)?, name: row.get(2)?,
-                method: row.get(3)?, url: row.get(4)?, headers: row.get(5)?,
-                params: row.get(6)?, body_type: row.get(7)?, body: row.get(8)?,
-                auth_type: row.get(9)?, auth_config: row.get(10)?, pre_request_script: row.get(11)?,
-                test_script: row.get(12)?, settings: row.get(13)?, sort_order: row.get(14)?,
-                created_at: row.get(15)?, updated_at: row.get(16)?,
-            }),
+            Self::saved_request_from_row,
         ).optional()?.ok_or_else(|| DbError::NotFound(format!("Request {id}")))
     }
 
@@ -604,32 +597,32 @@ impl Database {
             "SELECT id, collection_id, name, method, url, headers, params, body_type, body, auth_type, auth_config, pre_request_script, test_script, settings, sort_order, created_at, updated_at
              FROM requests WHERE collection_id = ?1 ORDER BY sort_order, name",
         )?;
-        let rows = stmt.query_map(params![collection_id], |row| {
-            Ok(crate::models::SavedRequest {
-                id: row.get(0)?,
-                collection_id: row.get(1)?,
-                name: row.get(2)?,
-                method: row.get(3)?,
-                url: row.get(4)?,
-                headers: row.get(5)?,
-                params: row.get(6)?,
-                body_type: row.get(7)?,
-                body: row.get(8)?,
-                auth_type: row.get(9)?,
-                auth_config: row.get(10)?,
-                pre_request_script: row.get(11)?,
-                test_script: row.get(12)?,
-                settings: row.get(13)?,
-                sort_order: row.get(14)?,
-                created_at: row.get(15)?,
-                updated_at: row.get(16)?,
-            })
-        })?;
-        let mut requests = Vec::new();
-        for row in rows {
-            requests.push(row?);
-        }
-        Ok(requests)
+        let rows = stmt.query_map(params![collection_id], Self::saved_request_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    fn saved_request_from_row(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<crate::models::SavedRequest> {
+        Ok(crate::models::SavedRequest {
+            id: row.get(0)?,
+            collection_id: row.get(1)?,
+            name: row.get(2)?,
+            method: row.get(3)?,
+            url: row.get(4)?,
+            headers: row.get(5)?,
+            params: row.get(6)?,
+            body_type: row.get(7)?,
+            body: row.get(8)?,
+            auth_type: row.get(9)?,
+            auth_config: row.get(10)?,
+            pre_request_script: row.get(11)?,
+            test_script: row.get(12)?,
+            settings: row.get(13)?,
+            sort_order: row.get(14)?,
+            created_at: row.get(15)?,
+            updated_at: row.get(16)?,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

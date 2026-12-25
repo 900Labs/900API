@@ -9,12 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Use shared-computer mode to keep new REST drafts, environment selections and test edits temporary, skip new REST and GraphQL history, and bypass the REST cookie jar.
+- Clear the current session and request history with confirmation while keeping saved collections and environments.
+- Attach files to multipart REST forms or send a single binary file with the desktop picker. Uploads skip history and require fresh selections after restart.
 - Recover open REST tabs after restart and confirm before discarding unsaved changes.
 - Save a private workspace backup from Settings and restore collections, folders, requests, saved examples, and environments as copies.
 - Review a Postman import summary and choose whether to activate its new local environment.
 - Cancel a REST request from its tab and send again immediately.
 - Windows x64 offline setup package with the Microsoft Edge WebView2 Evergreen Standalone Installer bundled.
 - A localized REST welcome screen with actions to try the local example, import a collection, or start a request.
+
+### Changed
+
+- Load request groups on expansion and search a compact index on demand. Sending a request no longer reloads all collections when search is closed.
 
 ### Fixed
 

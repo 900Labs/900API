@@ -133,6 +133,84 @@
   }
 
   let { embedded = false, emptyCollections = false, onImport = () => {} }: { embedded?: boolean; emptyCollections?: boolean; onImport?: () => void } = $props()
+  type UploadRow = { id: string; field: string; token?: string; name?: string; size?: number }
+  type PickedUpload = { token: string; name: string; size: number }
+  const uploads = new SvelteMap<string, UploadRow[]>()
+  let uploadMessage = $state<string | null>(null)
+  const maxUploadBytes = 16 * 1024 * 1024
+  let pickerGeneration = 0
+
+  function releaseUpload(token?: string) {
+    if (token) void invoke('release_upload_file', { token }).catch(() => {})
+  }
+
+  function clearUploads(tabId: string) {
+    pickerGeneration++
+    for (const row of uploads.get(tabId) ?? []) releaseUpload(row.token)
+    uploads.delete(tabId)
+  }
+
+  function removeUpload(rowId: string) {
+    pickerGeneration++
+    const rows = activeUploads
+    const row = rows.find((item) => item.id === rowId)
+    releaseUpload(row?.token)
+    uploads.set(activeRequestTabId, rows.filter((item) => item.id !== rowId))
+    uploadMessage = null
+    markDirty()
+  }
+
+  async function pickUpload(rowId?: string) {
+    const tabId = activeRequestTabId
+    const mode = bodyType
+    const generation = ++pickerGeneration
+    if (!rowId && activeUploads.length >= (mode === 'binary' ? 1 : 8)) {
+      uploadMessage = 'You can attach up to 8 files (one for binary).'
+      return
+    }
+    uploadMessage = null
+    try {
+      const file = await invoke<PickedUpload | null>('choose_upload_file')
+      if (!file) return
+      if (generation !== pickerGeneration || tabId !== activeRequestTabId || bodyType !== mode || (rowId && !activeUploads.some((row) => row.id === rowId))) {
+        releaseUpload(file.token)
+        return
+      }
+      const previous = activeUploads.find((row) => row.id === rowId)
+      const size = activeUploads.reduce((total, row) => total + (row.id === rowId ? 0 : row.size ?? 0), 0) + file.size
+      if (size > maxUploadBytes) {
+        releaseUpload(file.token)
+        uploadMessage = 'Files must total no more than 16 MiB. Choose a smaller file or remove one.'
+        return
+      }
+      const row = { id: rowId ?? newId(), field: previous?.field ?? '', ...file }
+      uploads.set(tabId, previous
+        ? activeUploads.map((item) => item.id === rowId ? row : item)
+        : [...activeUploads, row])
+      releaseUpload(previous?.token)
+      markDirty()
+    } catch (e) {
+      if (generation === pickerGeneration && tabId === activeRequestTabId) {
+        uploadMessage = `Could not choose file. ${String(e)}`
+      }
+    }
+  }
+
+  function renameFileField(id: string, field: string) {
+    uploads.set(activeRequestTabId, activeUploads.map((row) => row.id === id ? { ...row, field } : row))
+    uploadMessage = null
+    markDirty()
+  }
+
+  function guardUploadExport(): boolean {
+    if (!activeUploads.length && bodyType !== 'binary') return false
+    configTab = 'body'
+    uploadMessage = bodyType === 'binary'
+      ? 'Choose another body type before saving or generating code. Binary files stay in this session.'
+      : 'Remove the file attachments before saving or generating code. Files stay in this session.'
+    return true
+  }
+
   let welcomeDismissed = $state(false)
   let requestUrlInput = $state<HTMLInputElement>()
   let sendButton = $state<HTMLButtonElement>()
@@ -227,6 +305,7 @@
   const initialDraft = createBlankDraft()
   let requestTabs = $state<RequestDraft[]>([initialDraft])
   let activeRequestTabId = $state(initialDraft.tabId)
+  let activeUploads = $derived(uploads.get(activeRequestTabId) ?? [])
 
   let method = $state<HttpMethod>(initialDraft.method)
   let url = $state(initialDraft.url)
@@ -345,6 +424,10 @@
   }
 
   function selectBodyType(nextType: RequestConfig['body_type']) {
+    if (bodyType !== nextType) {
+      clearUploads(activeRequestTabId)
+      uploadMessage = null
+    }
     bodyType = nextType
     if (nextType === 'form_data' || nextType === 'x_www_form_urlencoded') {
       bodyFields = parseBodyFields(body)
@@ -410,6 +493,7 @@
       params: cloneRows(params),
       bodyType,
       body,
+      uploadFields: activeUploads.map((row) => row.field),
       authType,
       authUsername,
       authPassword,
@@ -466,6 +550,11 @@
   }
 
   function applyDraft(draft: RequestDraft) {
+    pickerGeneration++
+    if (!uploads.has(draft.tabId) && draft.uploadFields.length) {
+      uploads.set(draft.tabId, draft.uploadFields.map((field) => ({ id: newId(), field })))
+    }
+    uploadMessage = null
     currentRequestId = draft.requestId
     currentCollectionId = draft.collectionId
     saveName = draft.name
@@ -600,6 +689,7 @@
 
   function removeRequestTab(tabId: string) {
     cancelAttempt(tabId)
+    clearUploads(tabId)
     saveNotices.delete(tabId)
     if (requestTabs.length === 1) {
       const draft = createBlankDraft()
@@ -707,8 +797,8 @@
       url,
       headers: headers.filter((h) => h.enabled && h.key.trim() !== ''),
       params: params.filter((p) => p.enabled && p.key.trim() !== ''),
-      body_type: bodyType,
-      body,
+      body_type: bodyType === 'binary' ? 'none' : bodyType,
+      body: bodyType === 'binary' ? '' : body,
       auth: buildAuthConfig(),
       settings: buildRequestSettings(),
     }
@@ -769,6 +859,19 @@
   async function sendRequest() {
     if (loading || !url.trim() || showSaveDialog) return
     const tabId = activeRequestTabId
+    const rows = activeUploads
+    if (bodyType === 'binary' && !rows.length) uploadMessage = 'Add a file before sending a binary body.'
+    else if (rows.some((row) => !row.token)) uploadMessage = 'Reattach every file before sending, or remove its placeholder.'
+    else if (bodyType === 'form_data' && rows.some((row) => !row.field.trim())) uploadMessage = 'Enter a field name for every file.'
+    else uploadMessage = null
+    if (uploadMessage) {
+      configTab = 'body'
+      return
+    }
+    const upload = rows.length ? {
+      mode: bodyType === 'binary' ? 'binary' : 'multipart',
+      files: rows.map((row) => ({ token: row.token, field: bodyType === 'binary' ? '' : row.field.trim() })),
+    } : undefined
     const attempt = { id: newId(), cancelled: false }
     attempts.set(tabId, attempt)
     // Capture every input before any asynchronous work can switch tabs or edit values.
@@ -794,8 +897,9 @@
         environmentVariables: environmentVariables.length > 0 ? environmentVariables : undefined,
         requestId: attempt.id,
         privateSession,
+        ...(upload ? { upload } : {}),
       })
-      window.dispatchEvent(new CustomEvent('900api:history-changed'))
+      if (!privateSession && !upload) window.dispatchEvent(new CustomEvent('900api:history-changed'))
       if (attempt.cancelled) return
       updateAttempt(tabId, attempt, { response: result })
       if (result) {
@@ -1368,11 +1472,13 @@
   }
 
   function openCodeDialog() {
+    if (guardUploadExport()) return
     codeLanguage = 'curl'
     showCodeDialog = true
   }
 
   function copyCurl() {
+    if (guardUploadExport()) return
     try {
       curlError = null
       navigator.clipboard.writeText(buildCurlCommand()).catch((e) => { curlError = String(e) })
@@ -1731,6 +1837,7 @@
   }
 
   async function openSaveDialog() {
+    if (guardUploadExport()) return
     const originId = activeRequestTabId
     try {
       collections = await invoke<Collection[]>('list_collections')
@@ -1747,6 +1854,7 @@
   }
 
   function saveOrPrompt() {
+    if (guardUploadExport()) return
     if (savingRequest || showSaveDialog) return
     if (currentRequestId && currentCollectionId && saveName.trim()) {
       saveCollectionId = currentCollectionId
@@ -1757,6 +1865,7 @@
   }
 
   async function saveRequest() {
+    if (guardUploadExport()) return
     if (savingRequest || !saveName.trim() || (!saveCollectionId && !newCollectionName.trim())) return
     savingRequest = true
     saveError = null
@@ -1891,10 +2000,15 @@
     })
   }
 
-  let previousDraftSnapshot = serializeRequestTabs()
+  $effect(() => () => {
+    pickerGeneration++
+    for (const rows of uploads.values()) for (const row of rows) releaseUpload(row.token)
+  })
+
+  let previousDraftSnapshot = isPrivateSession() ? '' : serializeRequestTabs()
   $effect.pre(() => {
-    const snapshot = serializeRequestTabs()
     if (isPrivateSession()) return
+    const snapshot = serializeRequestTabs()
     if (snapshot === previousDraftSnapshot) return
     previousDraftSnapshot = snapshot
     try {
@@ -2088,6 +2202,7 @@
   {#if saveNotices.get(activeRequestTabId)}
     <div role="alert" class="px-4 py-2 text-sm text-warning">{saveNotices.get(activeRequestTabId)}</div>
   {/if}
+  {#if uploadMessage}<div role="alert" class="px-4 py-2 text-sm text-warning">{uploadMessage}</div>{/if}
   {#if curlError}<div role="alert" class="px-4 py-2 text-xs text-warning">{curlError}</div>{/if}
 
   <div class="flex shrink-0 overflow-x-auto border-b border-border">
@@ -2185,6 +2300,8 @@
             {#each bodyTypes as bt (bt)}
               <button
                 class="rounded px-3 py-1 text-xs transition-colors {bodyType === bt ? 'bg-accent text-white' : 'bg-surface text-text-muted hover:text-text'}"
+                aria-pressed={bodyType === bt}
+                disabled={loading && activeUploads.length > 0}
                 onclick={() => selectBodyType(bt)}
               >
                 {bt === 'x_www_form_urlencoded' ? 'x-www-form-urlencoded' : bt === 'form_data' ? 'form-data' : bt}
@@ -2215,17 +2332,32 @@
                 </div>
               {/each}
               <button class="text-sm text-accent hover:text-accent-hover" onclick={addBodyField}>+ Add Field</button>
-              {#if bodyType === 'form_data'}
-                <p class="text-xs text-text-muted">Multipart fields are text only. File parts are not stored in portable collections.</p>
-              {/if}
             </div>
-          {:else if bodyType !== 'none'}
+          {:else if bodyType !== 'none' && bodyType !== 'binary'}
             <textarea
               class="h-64 w-full rounded border border-border bg-surface p-3 font-mono text-sm outline-none focus:border-accent"
               placeholder={bodyType === 'json' ? '{\n  "key": "value"\n}' : 'Enter body content...'}
               bind:value={body}
               oninput={markDirty}
             ></textarea>
+          {/if}
+          {#if bodyType === 'form_data' || bodyType === 'binary'}
+            <div class="space-y-2">
+              {#each activeUploads as file (file.id)}
+                <div class="flex flex-wrap items-center gap-2 rounded border border-border p-2 text-sm">
+                  {#if bodyType === 'form_data'}
+                    <input class="min-w-32 flex-1 rounded border border-border bg-surface px-2 py-1" aria-label="File field name" placeholder="File field name" value={file.field} oninput={(event) => renameFileField(file.id, event.currentTarget.value)} />
+                  {/if}
+                  <span class="min-w-0 flex-1 truncate" title={file.name}>{file.name ? `${file.name} (${formatSize(file.size ?? 0)})` : 'File needs reattachment'}</span>
+                  <button class="text-accent disabled:opacity-50" disabled={loading} onclick={() => pickUpload(file.id)}>{file.token ? 'Replace' : 'Reattach'}</button>
+                  <button class="text-error disabled:opacity-50" disabled={loading} onclick={() => removeUpload(file.id)}>Remove</button>
+                </div>
+              {/each}
+              {#if activeUploads.length < (bodyType === 'binary' ? 1 : 8)}
+                <button class="rounded border border-border bg-surface px-2 py-1 text-xs text-accent hover:bg-surface-hover disabled:opacity-50" disabled={loading} onclick={() => pickUpload()}>Add file</button>
+              {/if}
+              <p class="text-xs text-text-muted">{bodyType === 'binary' ? 'One file up to 16 MiB.' : 'Up to 8 files, 16 MiB total.'} Choose files again after restart. Uploads skip history.</p>
+            </div>
           {/if}
         </div>
       {:else if configTab === 'auth'}

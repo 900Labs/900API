@@ -11,11 +11,21 @@ The desktop app keeps working data in its operating-system application data dire
 - plugin manifest metadata
 - local workspace planning metadata
 
-The WebView stores open REST tabs on this device. These drafts include literal request values, authentication fields, and scripts in plain text, even before you save a request. They exclude response data and in-flight work. The app remembers the selected environment ID separately. Close sensitive tabs before leaving a shared computer. A storage warning means recent edits may be unavailable on restart.
+In regular mode the WebView stores open REST tabs on this device. These drafts include literal request values, authentication fields, and scripts in plain text, even before you save a request. They exclude response data and in-flight work. The app remembers the selected environment ID separately. Close sensitive tabs before leaving a shared computer. A storage warning means recent edits may be unavailable on restart.
 
 Optional JSON state uses recoverable file writes. A malformed optional file is preserved as a timestamped corrupt backup and the app continues with defaults.
 
 The app can keep HTTP cookies locally when a request explicitly enables the cookie jar. Cookie persistence is off by default.
+
+### Shared-computer mode
+
+Enable this mode in **Settings** before starting sensitive work. The preference remains on across launches. The app skips REST draft recovery and new REST and GraphQL history, keeps test edits and the selected environment in memory, and bypasses the REST cookie jar. A confirmed mode change reloads the interface and discards current edits. Earlier history is retained unless you choose to remove it.
+
+**Clear session and history** cancels pending REST work, clears file selections and REST cookies, deletes all local request history and resets the interface. It preserves saved workspace records, regular-mode test suites, preferences and exported files. This is application cleanup. It does not erase operating-system records, the clipboard, remote server logs or files outside the app. People sharing the same operating-system account can still open saved data.
+
+### Desktop file uploads
+
+The native picker reads the chosen file into memory at selection time. Binary requests send the bytes to the chosen API. Multipart requests send the basename and field name as well. A restored draft can retain the field name, with no selected file, path, token or bytes. Upload sends skip request history. Remove an attachment, close its tab, clear the session or quit to release the selection. A server may echo uploaded content in its response, so review examples before saving them.
 
 ## Data That Can Leave the Device
 

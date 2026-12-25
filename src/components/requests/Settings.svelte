@@ -19,7 +19,7 @@
   let privacyError = $state('')
 
   async function confirmPrivacyAction() {
-    if (!privacyAction) return
+    if (!privacyAction || privacyBusy || busy) return
     privacyBusy = true
     privacyError = ''
     const nextPrivate = privacyAction === 'clear' ? privateMode : privacyAction === 'enable'
@@ -28,7 +28,7 @@
       window.location.reload()
     } catch (e) {
       privateMode = true
-      privacyError = `Could not complete the reset. Shared-computer protections remain active for this session. Try again before leaving: ${String(e)}`
+      privacyError = `Could not complete the reset. Shared-computer mode is active for this session. Retry before leaving. ${String(e)}`
     } finally {
       privacyBusy = false
     }
@@ -111,22 +111,26 @@
 
   <div class="space-y-6">
     <section class="rounded-lg border border-border bg-surface p-4" aria-labelledby="privacy-heading">
-      <h3 id="privacy-heading" class="text-sm font-medium">Shared-computer privacy</h3>
-      <p class="mt-2 text-sm text-text-muted">{privateMode ? 'On' : 'Off'}. In this mode REST drafts and environment selection are not recovered, REST and GraphQL requests are not added to history, and the REST cookie jar is bypassed. Explicitly saved collections, environments and other saved data remain on this device.</p>
+      <h3 id="privacy-heading" class="flex items-center gap-2 text-sm font-medium">
+        Shared-computer mode
+        <span class="rounded bg-bg px-2 py-0.5 text-xs" class:text-success={privateMode}>{privateMode ? 'On' : 'Off'}</span>
+      </h3>
+      <p class="mt-2 text-sm text-text-muted">Keep drafts, test edits and your environment selection in memory only. Pause REST and GraphQL history and bypass the REST cookie jar.</p>
+      <p class="mt-1 text-sm">Saved collections and environments remain visible to anyone using this account.</p>
       <div class="mt-3 flex flex-wrap gap-2">
-        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" disabled={privacyBusy} onclick={() => { privacyAction = privateMode ? 'disable' : 'enable'; deleteHistory = false; privacyError = '' }}>{privateMode ? 'Turn off shared-computer mode' : 'Turn on shared-computer mode'}</button>
-        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" disabled={privacyBusy} onclick={() => { privacyAction = 'clear'; privacyError = '' }}>Clear session</button>
+        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" disabled={privacyBusy || busy} onclick={() => { privacyAction = privateMode ? 'disable' : 'enable'; deleteHistory = false; privacyError = '' }}>{privateMode ? 'Turn off shared-computer mode' : 'Turn on shared-computer mode'}</button>
+        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" disabled={privacyBusy || busy} onclick={() => { privacyAction = 'clear'; privacyError = '' }}>Clear session</button>
       </div>
       {#if privacyAction}
         <div class="mt-3 rounded-md border border-border bg-bg p-3" role="group" aria-labelledby="privacy-confirm-heading" aria-describedby="privacy-confirm-description">
           <h4 id="privacy-confirm-heading" class="text-sm font-medium">{privacyAction === 'enable' ? 'Turn on and reset?' : privacyAction === 'disable' ? 'Turn off and reset?' : 'Clear this session?'}</h4>
-          <p id="privacy-confirm-description" class="mt-1 text-sm text-text-muted">This discards open unsaved edits and responses, removes REST draft recovery data and the environment selection, and clears cookies. {privacyAction === 'clear' ? 'It also deletes all previous request history.' : 'Previously saved history remains unless deleted.'} Saved collections, environments and other deliberate saves remain. The app reloads after the reset.</p>
+          <p id="privacy-confirm-description" class="mt-1 text-sm text-text-muted">The app will reload, discarding unsaved edits, responses, file selections, REST cookies and the selected environment. {privacyAction === 'clear' ? 'This also deletes all request history.' : 'Existing history stays on this device unless you delete it.'} Saved work stays in place.</p>
           {#if privacyAction === 'enable'}
             <label class="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={deleteHistory} /> Also delete all previous request history</label>
           {/if}
           <div class="mt-3 flex flex-wrap gap-2">
-            <button class="rounded-md bg-accent px-3 py-2 text-sm text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={confirmPrivacyAction} disabled={privacyBusy}>{privacyAction === 'enable' ? 'Turn on and reset' : privacyAction === 'disable' ? 'Turn off and reset' : 'Clear session and history'}</button>
-            <button class="rounded-md border border-border px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={() => (privacyAction = null)} disabled={privacyBusy}>Cancel</button>
+            <button class="rounded-md bg-accent px-3 py-2 text-sm text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={confirmPrivacyAction} disabled={privacyBusy || busy}>{privacyAction === 'enable' ? 'Turn on and reset' : privacyAction === 'disable' ? 'Turn off and reset' : 'Clear session and history'}</button>
+            <button class="rounded-md border border-border px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={() => (privacyAction = null)} disabled={privacyBusy || busy}>Cancel</button>
           </div>
         </div>
       {/if}
@@ -141,8 +145,8 @@
       <p class="text-sm text-text-muted">Save collections, folders, requests, scripts, request settings, examples, and environments together. History, unsaved drafts, and app preferences stay on this device.</p>
       <p class="mt-2 text-sm"><strong>Keep backups private.</strong> Credentials and other values are stored in plain text. Choose a file in your home folder.</p>
       <div class="mt-3 flex flex-wrap gap-2">
-        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={exportBackup} disabled={busy || !!restorePath}>Save backup</button>
-        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={chooseBackup} disabled={busy || !!restorePath}>Choose backup to restore</button>
+        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={exportBackup} disabled={busy || !!restorePath || privacyBusy}>Save backup</button>
+        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={chooseBackup} disabled={busy || !!restorePath || privacyBusy}>Choose backup to restore</button>
       </div>
       {#if restorePath}
         <div class="mt-3 rounded-md border border-border bg-bg p-3" role="group" aria-labelledby="restore-heading" aria-describedby="restore-description">
@@ -150,7 +154,7 @@
           <p id="restore-description" class="mt-1 text-sm text-text-muted">Restore copies to this workspace? Existing collections and environments will stay unchanged.</p>
           <p class="mt-1 break-all text-xs text-text-muted">{restorePath}</p>
           <div class="mt-3 flex flex-wrap gap-2">
-            <button class="rounded-md bg-accent px-3 py-2 text-sm text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={restoreBackup} disabled={busy}>Restore copies</button>
+            <button class="rounded-md bg-accent px-3 py-2 text-sm text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={restoreBackup} disabled={busy || privacyBusy}>Restore copies</button>
             <button class="rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={() => (restorePath = null)} disabled={busy}>Cancel restore</button>
           </div>
         </div>

@@ -43,6 +43,9 @@ const response = await invoke<ResponseData>('send_request', {
 - `environmentVariables?: EnvironmentVariable[]`  -  optional env vars for `{{var}}` resolution in URL, headers, params, body, and auth fields
 - `requestId?: string`  -  optional ID reserved by `prepare_rest_request` to make this send cancellable
 
+- `privateSession?: boolean` skips history and bypasses the shared REST cookie jar when true.
+- `upload?: { mode: 'multipart' | 'binary', files: { token: string, field: string }[] }` attaches files selected through the native picker. Uploads always skip history.
+
 **Returns:** `ResponseData` with `status`, `status_text`, `headers`, `body`, `time_ms`, `size_bytes`
 
 `config.settings` controls request runtime behavior. Defaults are a 120000 ms request timeout, 30000 ms connect timeout, redirects enabled, SSL verification enabled, no proxy, and no shared local cookie jar. Setting `use_cookie_jar: true` opts into an in-memory app-local cookie jar shared by cookie-enabled REST requests during the current app session.
@@ -50,6 +53,38 @@ const response = await invoke<ResponseData>('send_request', {
 When redirect following is enabled, same-origin redirects can be followed. Cross-origin redirects are followed only for plain GET and HEAD requests without credentials, custom headers, query data, a body, or a cookie jar. Sensitive requests return the redirect response so the caller can decide how to proceed. HTTPS downgrades also return the redirect response.
 
 The desktop command reserves `GET 900api://local-example/hello` for the built-in REST exercise. It sends HTTP to a temporary `127.0.0.1` listener on an OS-assigned port and returns a fixed `200 OK` JSON response. The example uses a dedicated HTTP client and skips configured headers, parameters, body, authentication, cookies, proxies, and redirects. A saved example keeps the reserved address, and each send starts its own listener. The CLI accepts ordinary HTTP and HTTPS API addresses for collection runs.
+
+### `choose_upload_file` and `release_upload_file`
+
+The desktop picker takes no path argument. Cancel returns `null`. A successful choice returns a random session token, the basename and the size in bytes. Use the token in a separate `upload` argument to `send_request`.
+
+```typescript
+type Selection = { token: string; name: string; size: number }
+const file = await invoke<Selection | null>('choose_upload_file')
+if (file) {
+  try {
+    await invoke('send_request', {
+      config: { ...config, body_type: 'form_data', body: '[]' },
+      upload: { mode: 'multipart', files: [{ token: file.token, field: 'attachment' }] },
+      privateSession: true
+    })
+  } finally {
+    await invoke<boolean>('release_upload_file', { token: file.token })
+  }
+}
+```
+
+Multipart sends accept one to eight files and a JSON array of text fields in `config.body`. Each file needs a nonblank field name. Binary sends use `mode: 'binary'`, one token with `field: ''`, `config.body_type: 'none'` and `config.body: ''`. Set the binary content type explicitly or accept `application/octet-stream`. The client sets length, transfer encoding and multipart boundaries. Multipart uploads with AWS Signature Version 4 are unsupported.
+
+The total file limit is 16 MiB per send. The native session can hold 64 selections and 64 MiB in total. The same selection can be sent again before release or reset. Release returns whether the token existed. A stale selection must be replaced through the picker.
+
+### `reset_private_session`
+
+```typescript
+await invoke('reset_private_session', { clearHistory: true })
+```
+
+The native command cancels pending REST requests, invalidates file selections, replaces the cookie jar and prevents older REST or GraphQL replies from writing history. Only `clearHistory: true` deletes existing history. The caller separately clears WebView recovery and selection data, sets the mode preference and reloads the interface. Saved workspace records remain intact.
 
 ### `prepare_rest_request` and `cancel_rest_request`
 
@@ -91,6 +126,7 @@ const response = await invoke<ResponseData>('send_graphql', {
 - `headers: KeyValue[]`  -  custom headers
 - `auth: AuthConfig`  -  auth configuration
 - `environmentVariables?: EnvironmentVariable[]`  -  optional env vars for `{{var}}` resolution
+- `privateSession?: boolean` skips history when true.
 
 **Returns:** `ResponseData`
 
@@ -224,6 +260,18 @@ Clears all request history.
 ```typescript
 await invoke('clear_history')
 ```
+
+### `list_request_summaries` and `get_saved_request`
+
+Search uses one query across all collections. The projection omits request bodies, headers, scripts, authentication, and settings. The URL can still contain sensitive values.
+
+```typescript
+type Summary = Pick<SavedRequest, 'id' | 'collection_id' | 'method' | 'name' | 'url'>
+const index = await invoke<Summary[]>('list_request_summaries')
+const request = await invoke<SavedRequest>('get_saved_request', { id })
+```
+
+The second command fetches a complete request by ID and reports a missing request if the record was deleted.
 
 ### `list_requests`
 Returns all requests in a collection.

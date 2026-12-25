@@ -3,7 +3,8 @@ use crate::models::{
     GraphQLSchema, GraphQLSchemaType, GraphQLTypeRef, HttpMethod, KeyValue, RequestConfig,
     RequestSettings, ResponseData,
 };
-use reqwest::{cookie::Jar, redirect, Client};
+use crate::uploads::{safe_field_name, UploadBody};
+use reqwest::{cookie::Jar, header, redirect, Client};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -267,7 +268,20 @@ pub(crate) async fn send_request_in_session(
     config: &RequestConfig,
     cookies: Option<&CookieSession>,
 ) -> Result<ResponseData, HttpError> {
+    send_request_with_upload(config, cookies, None).await
+}
+
+pub(crate) async fn send_request_with_upload(
+    config: &RequestConfig,
+    cookies: Option<&CookieSession>,
+    upload: Option<UploadBody>,
+) -> Result<ResponseData, HttpError> {
     if config.url == "900api://local-example/hello" {
+        if upload.is_some() {
+            return Err(HttpError::RequestFailed(
+                "The local example does not accept uploads".into(),
+            ));
+        }
         if !matches!(config.method, HttpMethod::GET) {
             return Err(HttpError::RequestFailed(
                 "The local example only supports GET".to_string(),
@@ -279,6 +293,28 @@ pub(crate) async fn send_request_in_session(
                 HttpError::RequestFailed(format!("Could not start local example: {error}"))
             })?;
         return send_local_example(listener).await;
+    }
+    match &upload {
+        Some(UploadBody::Binary(_))
+            if !matches!(config.body_type, BodyType::None) || !config.body.is_empty() =>
+        {
+            return Err(HttpError::RequestFailed(
+                "A binary upload requires an empty request body configuration".into(),
+            ));
+        }
+        Some(UploadBody::Multipart(_)) if !matches!(config.body_type, BodyType::FormData) => {
+            return Err(HttpError::RequestFailed(
+                "A multipart upload requires form-data body mode".into(),
+            ));
+        }
+        Some(UploadBody::Multipart(_))
+            if matches!(config.auth.auth_type, crate::models::AuthType::AwsSigV4) =>
+        {
+            return Err(HttpError::RequestFailed(
+                "AWS SigV4 is unsupported for multipart file uploads".into(),
+            ));
+        }
+        _ => {}
     }
     // Build URL with query params
     let mut url = url::Url::parse(&config.url)
@@ -294,7 +330,8 @@ pub(crate) async fn send_request_in_session(
 
     // Only a plain, bodyless GET/HEAD with no user-controlled headers, auth,
     // cookies, query or URL credentials can be replayed across origins.
-    let public = matches!(config.method, HttpMethod::GET | HttpMethod::HEAD)
+    let public = upload.is_none()
+        && matches!(config.method, HttpMethod::GET | HttpMethod::HEAD)
         && matches!(config.body_type, BodyType::None)
         && !config.settings.use_cookie_jar
         && matches!(config.auth.auth_type, crate::models::AuthType::None)
@@ -336,48 +373,107 @@ pub(crate) async fn send_request_in_session(
             header_map.append(name, value);
         }
     }
+    if upload.is_some() {
+        if header_map.contains_key(header::CONTENT_LENGTH)
+            || header_map.contains_key(header::TRANSFER_ENCODING)
+        {
+            return Err(HttpError::RequestFailed(
+                "File uploads manage Content-Length and Transfer-Encoding automatically".into(),
+            ));
+        }
+        if matches!(upload, Some(UploadBody::Multipart(_))) {
+            header_map.remove(header::CONTENT_TYPE);
+        } else if !header_map.contains_key(header::CONTENT_TYPE) {
+            header_map.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/octet-stream"),
+            );
+        }
+        if matches!(config.auth.auth_type, crate::models::AuthType::ApiKey)
+            && config.auth.api_key_in != "query"
+            && [
+                header::CONTENT_TYPE,
+                header::CONTENT_LENGTH,
+                header::TRANSFER_ENCODING,
+            ]
+            .iter()
+            .any(|name| config.auth.api_key_name.eq_ignore_ascii_case(name.as_str()))
+        {
+            return Err(HttpError::RequestFailed(
+                "An upload framing header cannot contain an API key".into(),
+            ));
+        }
+    }
     request = request.headers(header_map);
 
     // Apply auth
     let method_str = format!("{:?}", config.method);
-    let body_bytes = config.body.as_bytes();
+    let body_bytes = match &upload {
+        Some(UploadBody::Binary(bytes)) => bytes.as_ref(),
+        _ => config.body.as_bytes(),
+    };
     request = crate::auth::apply_auth(request, &config.auth, url.as_str(), &method_str, body_bytes)
         .map_err(|error| HttpError::RequestFailed(error.to_string()))?;
 
     // Apply body
-    request = match &config.body_type {
-        BodyType::None => request,
-        BodyType::Json => {
-            if !config.body.trim().is_empty() {
-                serde_json::from_str::<Value>(&config.body).map_err(|error| {
-                    HttpError::RequestFailed(format!("Invalid JSON request body: {error}"))
-                })?;
-            }
-            request
-                .header("Content-Type", "application/json")
-                .body(config.body.clone())
-        }
-        BodyType::Raw => request.body(config.body.clone()),
-        BodyType::FormData => {
+    request = match upload {
+        Some(UploadBody::Binary(bytes)) => request.body(bytes),
+        Some(UploadBody::Multipart(parts)) => {
             let mut form = reqwest::multipart::Form::new();
-            // Parse body as key=value lines or JSON array
-            let entries = parse_form_fields(&config.body, "multipart form-data")?;
-            for entry in entries
-                .into_iter()
-                .filter(|entry| entry.enabled && !entry.key.trim().is_empty())
-            {
+            for entry in parse_form_fields(&config.body, "multipart form-data")? {
+                if !entry.enabled || entry.key.trim().is_empty() {
+                    continue;
+                }
+                if !safe_field_name(&entry.key) {
+                    return Err(HttpError::RequestFailed(
+                        "Multipart text field names must be nonblank and contain no control characters".into(),
+                    ));
+                }
                 form = form.text(entry.key, entry.value);
+            }
+            for part in parts {
+                let length = part.bytes.len() as u64;
+                let file = reqwest::multipart::Part::stream_with_length(part.bytes, length)
+                    .file_name(part.name)
+                    .mime_str("application/octet-stream")?;
+                form = form.part(part.field, file);
             }
             request.multipart(form)
         }
-        BodyType::XWwwFormUrlencoded => {
-            let form_data = parse_form_fields(&config.body, "URL-encoded form")?
-                .into_iter()
-                .filter(|entry| entry.enabled && !entry.key.trim().is_empty())
-                .map(|entry| (entry.key, entry.value))
-                .collect::<Vec<_>>();
-            request.form(&form_data)
-        }
+        None => match &config.body_type {
+            BodyType::None => request,
+            BodyType::Json => {
+                if !config.body.trim().is_empty() {
+                    serde_json::from_str::<Value>(&config.body).map_err(|error| {
+                        HttpError::RequestFailed(format!("Invalid JSON request body: {error}"))
+                    })?;
+                }
+                request
+                    .header("Content-Type", "application/json")
+                    .body(config.body.clone())
+            }
+            BodyType::Raw => request.body(config.body.clone()),
+            BodyType::FormData => {
+                let mut form = reqwest::multipart::Form::new();
+                // Parse body as key=value lines or JSON array
+                let entries = parse_form_fields(&config.body, "multipart form-data")?;
+                for entry in entries
+                    .into_iter()
+                    .filter(|entry| entry.enabled && !entry.key.trim().is_empty())
+                {
+                    form = form.text(entry.key, entry.value);
+                }
+                request.multipart(form)
+            }
+            BodyType::XWwwFormUrlencoded => {
+                let form_data = parse_form_fields(&config.body, "URL-encoded form")?
+                    .into_iter()
+                    .filter(|entry| entry.enabled && !entry.key.trim().is_empty())
+                    .map(|entry| (entry.key, entry.value))
+                    .collect::<Vec<_>>();
+                request.form(&form_data)
+            }
+        },
     };
 
     let start = Instant::now();
@@ -469,7 +565,7 @@ async fn read_body_capped(response: reqwest::Response) -> Result<String, HttpErr
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-fn parse_form_fields(body: &str, label: &str) -> Result<Vec<KeyValue>, HttpError> {
+pub(crate) fn parse_form_fields(body: &str, label: &str) -> Result<Vec<KeyValue>, HttpError> {
     if body.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -751,6 +847,162 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn upload_binary_and_multipart_preserve_wire_bytes() {
+        use crate::uploads::UploadPart;
+        use axum::{body::Bytes, routing::any, Router};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/",
+            any(|headers: header::HeaderMap, body: Bytes| async move {
+                axum::Json(serde_json::json!({
+                    "content_type": headers[header::CONTENT_TYPE].to_str().unwrap(),
+                    "custom_header": headers["x-fixture"].to_str().unwrap(),
+                    "hex": hex::encode(body),
+                }))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let payload = Bytes::from_static(&[0x00, 0xFF, 0x80, b'\r', b'\n', 0x01]);
+        let mut config: RequestConfig = serde_json::from_value(serde_json::json!({
+            "url": format!("http://{address}"), "method": "POST", "body_type": "none",
+            "headers": [{"key":"x-fixture","value":"test"}]
+        }))
+        .unwrap();
+        let response =
+            send_request_with_upload(&config, None, Some(UploadBody::Binary(payload.clone())))
+                .await
+                .unwrap();
+        assert_eq!(response.status, 200);
+        let wire: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(wire["content_type"], "application/octet-stream");
+        assert_eq!(wire["custom_header"], "test");
+        assert_eq!(wire["hex"], hex::encode(&payload));
+
+        config.body_type = BodyType::FormData;
+        config.body =
+            r#"[{"key":"note","value":"fixture"},{"key":"skip","value":"off","enabled":false}]"#
+                .into();
+        config.headers.push(KeyValue {
+            key: "Content-Type".into(),
+            value: "invalid/boundary".into(),
+            enabled: true,
+        });
+        let response = send_request_with_upload(
+            &config,
+            None,
+            Some(UploadBody::Multipart(vec![UploadPart {
+                field: "attachment".into(),
+                name: "fixture.bin".into(),
+                bytes: payload.clone(),
+            }])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status, 200);
+        let wire: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(wire["custom_header"], "test");
+        let boundary = wire["content_type"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("multipart/form-data; boundary=")
+            .unwrap();
+        let bytes = hex::decode(wire["hex"].as_str().unwrap()).unwrap();
+        let expected = [
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nfixture\r\n").into_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"fixture.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes(),
+            payload.to_vec(),
+            format!("\r\n--{boundary}--\r\n").into_bytes(),
+        ].concat();
+        assert_eq!(bytes, expected);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn upload_redirect_cannot_send_binary_to_another_origin() {
+        use axum::{routing::any, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_url = format!("http://{}", target.local_addr().unwrap());
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_app = Router::new().route(
+            "/",
+            any({
+                let target_hits = target_hits.clone();
+                move || async move {
+                    target_hits.fetch_add(1, Ordering::SeqCst);
+                    "target"
+                }
+            }),
+        );
+        let target_server =
+            tokio::spawn(async move { axum::serve(target, target_app).await.unwrap() });
+
+        let source = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source_url = format!("http://{}", source.local_addr().unwrap());
+        let source_app = Router::new().route(
+            "/",
+            any(move || async move {
+                (
+                    axum::http::StatusCode::TEMPORARY_REDIRECT,
+                    [("location", target_url)],
+                )
+            }),
+        );
+        let source_server =
+            tokio::spawn(async move { axum::serve(source, source_app).await.unwrap() });
+        let config: RequestConfig = serde_json::from_value(serde_json::json!({
+            "url":source_url,"method":"GET","body_type":"none"
+        }))
+        .unwrap();
+        let response = send_request_with_upload(
+            &config,
+            None,
+            Some(UploadBody::Binary(bytes::Bytes::from_static(b"synthetic"))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status, 307);
+        assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            send_request_in_session(&config, None).await.unwrap().status,
+            200
+        );
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+        source_server.abort();
+        target_server.abort();
+    }
+
+    #[tokio::test]
+    async fn upload_configuration_errors_are_explicit() {
+        let mut config: RequestConfig = serde_json::from_value(serde_json::json!({
+            "url":"900api://local-example/hello","method":"GET","body_type":"none"
+        }))
+        .unwrap();
+        let result =
+            send_request_with_upload(&config, None, Some(UploadBody::Binary(bytes::Bytes::new())))
+                .await;
+        assert!(result.unwrap_err().to_string().contains("local example"));
+        config.url = "http://127.0.0.1:1".into();
+        config.body = "not empty".into();
+        let result =
+            send_request_with_upload(&config, None, Some(UploadBody::Binary(bytes::Bytes::new())))
+                .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("empty request body"));
+        config.body_type = BodyType::FormData;
+        config.auth.auth_type = crate::models::AuthType::AwsSigV4;
+        let result =
+            send_request_with_upload(&config, None, Some(UploadBody::Multipart(Vec::new()))).await;
+        assert!(result.unwrap_err().to_string().contains("AWS SigV4"));
+    }
+
+    #[tokio::test]
     async fn private_session_bypasses_and_reset_rotates_cookies() {
         use axum::{routing::get, Router};
 
@@ -777,6 +1029,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "url": format!("{base}/{path}"),
                 "method": "GET",
+                "body_type": "none",
                 "settings": { "use_cookie_jar": true }
             }))
             .unwrap()

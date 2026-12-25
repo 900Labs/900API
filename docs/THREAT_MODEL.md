@@ -33,6 +33,14 @@ Importers parse data into typed structures. Portable collection imports validate
 
 Workspace restore limits file size, record count, and nesting. It validates IDs, ownership, and embedded fields before inserting copies in a transaction. Select only trusted backup files and review saved scripts, URLs, and authentication before sending. Postman import skips external scripts and reports unsupported content.
 
+### Desktop file selection
+
+A saved or imported request cannot supply a path for the upload command. The user selects a regular file in a native dialog. A bounded in-memory snapshot has a random token and is released on removal or session reset. The client limits file count and total bytes, rejects stale tokens, controls multipart framing and prevents cross-origin upload redirects. Review destinations before sending. Neither cancellation nor local cleanup can recall bytes a server already received.
+
+### Shared computers
+
+Shared mode limits automatic retention. A session reset drops attachment references and replaces the cookie jar. A generation check prevents earlier network replies from adding history after cleanup. Saved credentials, old history retained by choice, exported files and other account data can still be accessible to the next user. Separate operating-system accounts provide stronger separation.
+
 ### Credential disclosure
 
 Literal credentials can appear in SQLite, WebView draft storage, workspace backups, history snapshots, collection exports, environment files, generated cURL or source snippets, documentation, and Git commits. 900API does not encrypt these fields or act as a secret manager.

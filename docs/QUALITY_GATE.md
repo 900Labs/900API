@@ -69,8 +69,17 @@ Use an isolated app profile and synthetic values.
 
 1. Edit two REST tabs. Switch to GraphQL and back, quit fully and reopen. Check both edits, active tab, and environment. Verify no automatic send or response replay.
 2. Close an edited tab. Try Escape, **Keep editing**, then **Discard changes**. Restart and confirm only the discarded tab is gone. Delete a saved request while editing it and verify that saving preserves the changes for a new copy.
-3. Import a Postman collection with variables, inherited authentication, a request with `noauth`, and an unsupported file field. Review warnings, select **Use environment**, and check the request configuration. Delete that environment and verify **No environment** after restart.
+3. Import a Postman collection with variables, inherited authentication, a request with `noauth`, and a file field that needs local selection. Review warnings, select **Use environment**, and check the request configuration. Delete that environment and verify **No environment** after restart.
 4. Save a workspace backup containing nested folders, a request, a saved example, and an environment. Cancel a restore, then restore twice. Verify distinct copies, intact originals, and unchanged history. Try a malformed file and confirm nothing was added.
+
+## Collection, session and upload checks
+
+Use a disposable profile, local fixtures and synthetic values. Record command counts separately from elapsed time.
+
+1. With 100 collapsed collections, count `list_requests` at startup and after one send with the palette closed. Expect zero in both cases. Expanding one collection should fetch only that group. Open search, select a request from a collapsed folder and verify one summary query followed by a full lookup of the selected record.
+2. Send the local example in regular mode. Cancel enabling shared mode once and check that the draft remains. Enable it, send again and verify no new history, cookie sharing or draft recovery. Confirm test edits survive navigation only. Clear the session during a delayed response and verify history stays empty while saved collections survive.
+3. Send a fixture containing null and non-UTF-8 bytes to a loopback listener as binary and multipart with text fields. Compare bytes, field names, basename and boundary. Verify uploads skip history and a cross-origin redirect receives no file.
+4. Cancel the picker, replace and remove a file, exceed the size limit and switch tabs with a pending picker. Reopen or duplicate a draft and require reattachment. Verify no file paths, names, bytes or live tokens entered persisted request data.
 
 ## Review Standard
 

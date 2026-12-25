@@ -7,6 +7,7 @@ use crate::models::{
     KeyValue, RequestConfig, ResponseData, ResponseExample, SavedRequest,
 };
 use crate::scripting::ScriptOutput;
+use crate::uploads::{PreparedUpload, UploadInput, UploadMode, UploadStore};
 use crate::AppState;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -127,18 +128,31 @@ pub async fn send_request(
     environment_variables: Option<Vec<EnvironmentVariable>>,
     request_id: Option<String>,
     private_session: Option<bool>,
+    upload: Option<UploadInput>,
 ) -> Result<ResponseData, String> {
     let private = private_session.unwrap_or(false);
-    let (claimed, history_generation, cookies) = {
+    let multipart_upload = upload
+        .as_ref()
+        .is_some_and(|upload| matches!(upload.mode, UploadMode::Multipart));
+    let has_upload = upload.is_some();
+    let (claimed, history_generation, cookies, upload) = {
         let _guard = state.db.lock().unwrap_or_else(|e| e.into_inner());
         let claimed = request_id
             .as_deref()
             .map(|id| state.rest_requests.claim(id))
             .transpose()?;
+        let upload = upload
+            .map(|upload| {
+                state
+                    .uploads
+                    .resolve(upload, environment_variables.as_deref().unwrap_or_default())
+            })
+            .transpose()?;
         (
             claimed,
-            history_generation(&state.history_generation, private),
+            history_generation(&state.history_generation, private || has_upload),
             (!private && config.settings.use_cookie_jar).then(http::cookie_session),
+            upload,
         )
     };
     let request_snapshot = history_generation
@@ -149,7 +163,13 @@ pub async fn send_request(
         let url = http::variables::resolve_variables(&config.url, vars);
         let headers = http::variables::resolve_key_values(&config.headers, vars);
         let params = http::variables::resolve_key_values(&config.params, vars);
-        let body = http::variables::resolve_variables(&config.body, vars);
+        let body = if multipart_upload {
+            resolve_upload_text_fields(&config.body, vars)?
+        } else if has_upload {
+            config.body.clone()
+        } else {
+            http::variables::resolve_variables(&config.body, vars)
+        };
         let auth = http::variables::resolve_auth_config(&config.auth, vars);
         RequestConfig {
             url,
@@ -163,7 +183,7 @@ pub async fn send_request(
         config
     };
 
-    let response = send_rest(&resolved_config, claimed, cookies.as_deref()).await?;
+    let response = send_rest(&resolved_config, claimed, cookies.as_deref(), upload).await?;
 
     if let Some(snapshot) = request_snapshot {
         record_history(
@@ -186,25 +206,47 @@ pub async fn send_request(
     Ok(response)
 }
 
+fn resolve_upload_text_fields(
+    body: &str,
+    variables: &[EnvironmentVariable],
+) -> Result<String, String> {
+    let fields =
+        http::parse_form_fields(body, "multipart form-data").map_err(|error| error.to_string())?;
+    let resolved = http::variables::resolve_key_values(&fields, variables);
+    serde_json::to_string(&resolved).map_err(|error| error.to_string())
+}
+
 async fn send_rest(
     resolved_config: &RequestConfig,
     claimed: Option<(RestClaim<'_>, tokio::sync::oneshot::Receiver<()>)>,
     cookies: Option<&http::CookieSession>,
+    upload: Option<PreparedUpload>,
 ) -> Result<ResponseData, String> {
+    let send = async {
+        if let Some(PreparedUpload { body, mut reset }) = upload {
+            tokio::select! {
+                biased;
+                _ = reset.changed() => Err("Request canceled".into()),
+                result = http::send_request_with_upload(resolved_config, cookies, Some(body)) => result.map_err(|error| error.to_string()),
+            }
+        } else {
+            http::send_request_in_session(resolved_config, cookies)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    };
     if let Some((claim, mut canceled)) = claimed {
         let result = tokio::select! {
             biased;
             _ = &mut canceled => return Err("Request canceled".into()),
-            result = http::send_request_in_session(resolved_config, cookies) => result,
+            result = send => result,
         };
         if !claim.finish() {
             return Err("Request canceled".into());
         }
-        result.map_err(|e| e.to_string())
+        result
     } else {
-        http::send_request_in_session(resolved_config, cookies)
-            .await
-            .map_err(|e| e.to_string())
+        send.await
     }
 }
 
@@ -286,6 +328,7 @@ pub fn reset_private_session(
         &state.db,
         &state.history_generation,
         &state.rest_requests,
+        &state.uploads,
         clear_history,
     )
 }
@@ -294,6 +337,7 @@ fn reset_session(
     db: &Mutex<Option<Database>>,
     generation: &AtomicU64,
     rest_requests: &RestRequests,
+    uploads: &UploadStore,
     clear_history: bool,
 ) -> Result<(), String> {
     let guard = db.lock().unwrap_or_else(|e| e.into_inner());
@@ -302,6 +346,7 @@ fn reset_session(
         db.clear_history().map_err(|error| error.to_string())?;
     }
     rest_requests.cancel_all();
+    uploads.reset();
     http::reset_cookie_session();
     generation.fetch_add(1, Ordering::Release);
     Ok(())
@@ -1229,7 +1274,7 @@ mod rest_cancel_tests {
         requests.prepare("queued".into()).unwrap();
         requests.prepare("active".into()).unwrap();
         let (claim, mut canceled) = requests.claim("active").unwrap();
-        reset_session(&db, &generation, &requests, false).unwrap();
+        reset_session(&db, &generation, &requests, &UploadStore::default(), false).unwrap();
         assert!(requests.claim("queued").is_err());
         assert!(canceled
             .try_recv()
@@ -1246,8 +1291,42 @@ mod rest_cancel_tests {
             graphql,
         );
         assert_eq!(history().len(), 2);
-        reset_session(&db, &generation, &requests, true).unwrap();
+        reset_session(&db, &generation, &requests, &UploadStore::default(), true).unwrap();
         assert!(history().is_empty());
+    }
+
+    #[test]
+    fn upload_text_variables_are_resolved_without_breaking_json() {
+        let variables = [EnvironmentVariable {
+            key: "value".into(),
+            value: String::from("quotes \" and newline\n"),
+            enabled: true,
+        }];
+        let payload = resolve_upload_text_fields(
+            r#"[{"key":"file-description","value":"{{value}}"}]"#,
+            &variables,
+        )
+        .unwrap();
+        let fields = http::parse_form_fields(&payload, "multipart form-data").unwrap();
+        assert_eq!(fields[0].value, variables[0].value);
+    }
+
+    #[tokio::test]
+    async fn upload_send_without_request_id_stops_after_session_reset() {
+        let config: RequestConfig = serde_json::from_value(serde_json::json!({
+            "url":"http://127.0.0.1:1","method":"POST","body_type":"none"
+        }))
+        .unwrap();
+        let (generation, reset) = tokio::sync::watch::channel(0);
+        let upload = PreparedUpload {
+            body: crate::uploads::UploadBody::Binary(bytes::Bytes::from_static(b"synthetic")),
+            reset,
+        };
+        generation.send_replace(1);
+        let error = send_rest(&config, None, None, Some(upload))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "Request canceled");
     }
 
     #[test]
@@ -1311,7 +1390,7 @@ mod rest_cancel_tests {
             "method": "GET", "url": format!("http://{addr}/"), "body_type": "none"
         }))
         .unwrap();
-        let (result, ()) = tokio::join!(send_rest(&config, Some(claim), None), async {
+        let (result, ()) = tokio::join!(send_rest(&config, Some(claim), None, None), async {
             ready_rx.await.unwrap();
             assert!(requests.cancel("body"));
         });

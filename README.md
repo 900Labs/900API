@@ -31,7 +31,7 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 - Export portable 900API JSON or OpenAPI 3.0.3 JSON
 - Keep portable collection files in a Git repository without a hosted sync account
 
-Multipart file parts and binary request bodies are not currently supported. This avoids storing machine-specific file paths in portable collection files.
+The current source build also supports desktop file uploads and shared-computer mode. See the [unreleased changes](CHANGELOG.md#unreleased) for features added since the last published build.
 
 ## Install
 
@@ -93,7 +93,27 @@ The current source build keeps open REST tabs when you switch tools or restart. 
 
 For low-bandwidth use, choose a small endpoint for the first test. 900API does not contact a 900 Labs service during this flow.
 
+### Send files from the desktop
+
+1. Open a REST request and check its method and destination. Use an endpoint that accepts files.
+2. In **Body**, choose **form-data** for a multipart request. Use **Add Field** for text and **Add file** for each attachment. Enter the field name your API expects next to each file. For a raw file body, choose **binary** and add one file.
+3. Check the names and sizes, then choose **Send**. The app reads the file when you select it. Choose **Replace** if you edit the original on disk.
+
+You can send up to eight multipart files or one binary file, with a combined limit of 16 MiB per request. Binary defaults to `application/octet-stream`. Set a different **Content-Type** header if your endpoint needs it. The app sets the multipart boundary automatically.
+
+Uploads skip history. A restored or duplicated tab requires **Reattach** before sending. To save a reusable request or generate a snippet, remove file attachments and switch out of binary mode first. The CLI and portable collection format support text bodies only.
+
+### Use a shared computer
+
+Open **Settings → Shared-computer mode** before entering sensitive data. Select **Turn on shared-computer mode**, review what will be discarded, then choose **Turn on and reset**. You can also delete earlier history if it is yours to remove. The app reloads and shows a banner while the mode is on.
+
+REST tabs, test edits and your environment selection stay in memory. New REST and GraphQL sends skip history and REST bypasses the cookie jar. **Saved collections, environments and previous history can still be visible to others using this account.** Avoid saving credentials on a shared computer.
+
+Before handing over the computer, choose **Clear session** in Settings. Confirm **Clear session and history** only if you intend to delete all request history. This removes temporary work, attachments and REST cookies, and leaves shared-computer mode on if enabled. Switching the mode off also resets the session.
+
 ## Collections, Environments, and Git
+
+Expand a collection to load its requests. Use the command palette to find requests inside collapsed folders without opening each one.
 
 Collections store reusable requests, scripts, request settings, and saved response examples in local SQLite. Environments store local values that can be referenced as `{{baseUrl}}`, `{{token}}`, or another key.
 
@@ -152,7 +172,7 @@ The desktop app stores working data in its operating-system application data dir
 - `plugins.json` for plugin manifest metadata
 - `team-workspaces.json` for local workspace planning metadata
 
-The desktop WebView stores open REST drafts locally, including literal credentials typed into request fields. It remembers the selected environment ID separately. Close sensitive tabs before leaving a shared computer. When draft storage is unavailable or full, save important edits to a collection before quitting.
+In regular mode the desktop WebView stores open REST drafts locally, including literal credentials typed into request fields. It remembers the selected environment ID separately. Close sensitive tabs before leaving a shared computer. When draft storage is unavailable or full, save important edits to a collection before quitting.
 
 Optional JSON state is written through a recoverable temporary-file flow. If an optional state file is malformed, 900API moves it to a timestamped `.corrupt-*` backup, starts with defaults, and logs the problem.
 

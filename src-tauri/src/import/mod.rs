@@ -837,7 +837,7 @@ fn postman_body(
     let mut rows = Vec::new();
     for field in fields {
         if field.get("type").and_then(Value::as_str) == Some("file") {
-            warnings.push(format!("“{name}” requires review. File form fields were skipped because only text fields are supported."));
+            warnings.push(format!("“{name}” requires review. File form fields were skipped. Choose the files locally in Body before sending."));
             continue;
         }
         rows.push(KeyValue {

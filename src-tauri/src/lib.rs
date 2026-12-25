@@ -16,6 +16,7 @@ mod sse;
 mod sync;
 mod team;
 mod test_runner;
+mod uploads;
 mod websocket;
 
 use std::sync::Mutex;
@@ -24,6 +25,7 @@ use tauri::Manager;
 pub struct AppState {
     pub db: Mutex<Option<db::Database>>,
     pub history_generation: std::sync::atomic::AtomicU64,
+    uploads: uploads::UploadStore,
     pub rest_requests: commands::RestRequests,
     pub ws_manager: websocket::WsManager,
     pub sse_manager: sse::SseManager,
@@ -43,6 +45,7 @@ pub fn run() {
         .manage(AppState {
             db: Mutex::new(None),
             history_generation: std::sync::atomic::AtomicU64::default(),
+            uploads: uploads::UploadStore::default(),
             rest_requests: commands::RestRequests::default(),
             ws_manager: websocket::create_ws_manager(),
             sse_manager: sse::create_sse_manager(),
@@ -90,6 +93,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
             commands::send_request,
+            uploads::choose_upload_file,
+            uploads::release_upload_file,
             commands::prepare_rest_request,
             commands::cancel_rest_request,
             commands::send_graphql,

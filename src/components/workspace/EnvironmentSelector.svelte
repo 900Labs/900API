@@ -64,7 +64,7 @@
     })
   }
 
-  async function loadEnvironments(preferredId?: string | null) {
+  async function loadEnvironments(preferredId?: string) {
     const version = ++loadVersion
     loading = true
     error = null
@@ -72,10 +72,8 @@
       const loaded = await invoke<Environment[]>('list_environments')
       if (version !== loadVersion) return
       environments = loaded
-      // Only a first launch can default to the first environment. A missing
-      // selection must never silently redirect a recovered draft elsewhere.
-      const id = preferredId === null ? loaded[0]?.id : preferredId ?? selectedId
-      selectEnvironment(id ?? '')
+      // No previous selection means no environment, including after a session reset.
+      selectEnvironment(preferredId ?? selectedId)
     } catch (e) {
       if (version === loadVersion) error = String(e)
     } finally {

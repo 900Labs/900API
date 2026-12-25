@@ -1,5 +1,5 @@
 export const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
-export const bodyTypes = ['none', 'json', 'form_data', 'x_www_form_urlencoded', 'raw'] as const
+export const bodyTypes = ['none', 'json', 'form_data', 'x_www_form_urlencoded', 'raw', 'binary'] as const
 export const authTypes = ['none', 'basic', 'bearer', 'api_key', 'o_auth2', 'o_auth1', 'aws_sig_v4', 'hawk'] as const
 export const configTabs = ['params', 'headers', 'body', 'auth', 'scripts', 'settings'] as const
 
@@ -19,6 +19,7 @@ export type RestDraft = {
   params: KeyValue[]
   bodyType: BodyType
   body: string
+  uploadFields: string[]
   authType: AuthType
   authUsername: string
   authPassword: string
@@ -64,6 +65,7 @@ export function createRestDraft(tabId: string): RestDraft {
     params: [],
     bodyType: 'none',
     body: '',
+    uploadFields: [],
     authType: 'none',
     authUsername: '',
     authPassword: '',
@@ -138,6 +140,8 @@ function isDraftField(key: keyof RestDraft, value: unknown, fallback: unknown): 
     case 'settingsTimeoutMs':
     case 'settingsConnectTimeoutMs':
       return value === null || (typeof value === 'number' && Number.isFinite(value))
+    case 'uploadFields':
+      return Array.isArray(value) && value.length <= 8 && value.every((field) => typeof field === 'string')
     case 'headers':
     case 'params':
       return Array.isArray(value) && value.every(isRow)
@@ -150,7 +154,7 @@ function isDraftField(key: keyof RestDraft, value: unknown, fallback: unknown): 
 export function restDraftFields(draft: RestDraft): RestDraft {
   const fields = Object.fromEntries(draftKeys.map((key) => [key, draft[key]])) as RestDraft
   const copyRows = (rows: KeyValue[]) => rows.map(({ key, value, enabled }) => ({ key, value, enabled }))
-  return { ...fields, headers: copyRows(fields.headers), params: copyRows(fields.params) }
+  return { ...fields, uploadFields: [...fields.uploadFields], headers: copyRows(fields.headers), params: copyRows(fields.params) }
 }
 
 export function serializeRestDrafts(session: RestDraftSession): string {
@@ -173,6 +177,7 @@ export function restoreRestDrafts(raw: string | null): { session: RestDraftSessi
     const defaults = createRestDraft('')
     const tabs: RestDraft[] = []
     for (const tab of data.tabs as unknown[]) {
+      if (isRecord(tab) && tab.uploadFields === undefined) tab.uploadFields = []
       if (!isRecord(tab) || !draftKeys.every((key) => isDraftField(key, tab[key], defaults[key]))) continue
       const draft = restDraftFields(tab as RestDraft)
       if (ids.has(draft.tabId)) continue

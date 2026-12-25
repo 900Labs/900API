@@ -1,4 +1,10 @@
+<script module lang="ts">
+  // Retain private suite edits across tool switches only until this WebView reloads.
+  let privateSuites: string | null = null
+</script>
+
 <script lang="ts">
+  import { isPrivateSession } from '../../lib/privacy'
   import { invoke } from '../../lib/tauri'
   import { Play, Plus, Trash2, CheckCircle, XCircle, LoaderCircle, FlaskConical, Download } from '@lucide/svelte'
   import { activeEnvironmentStore } from '../../lib/stores'
@@ -122,8 +128,8 @@
   }
 
   function loadPersistedSuites(): TestSuite[] {
-    if (typeof localStorage === 'undefined') return defaultSuites()
     try {
+      if (isPrivateSession()) return privateSuites === null ? defaultSuites() : JSON.parse(privateSuites)
       const parsed = JSON.parse(localStorage.getItem(storageKey) || 'null')
       return Array.isArray(parsed) && parsed.length > 0 ? parsed : defaultSuites()
     } catch {
@@ -312,8 +318,15 @@
   loadCollections()
 
   $effect(() => {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(storageKey, JSON.stringify(suites))
+    const snapshot = JSON.stringify(suites)
+    if (isPrivateSession()) {
+      privateSuites = snapshot
+      return
+    }
+    try {
+      localStorage.setItem(storageKey, snapshot)
+    } catch {
+      error = 'Test edits could not be saved on this device.'
     }
   })
 
@@ -325,6 +338,9 @@
 </script>
 
 <div class="flex h-full flex-col">
+  {#if isPrivateSession()}
+    <p class="border-b border-border px-3 py-2 text-xs text-text-muted">Test edits stay in this session. Saved test suites will return when you turn off shared-computer mode.</p>
+  {/if}
   <!-- Toolbar -->
   <div class="flex items-center gap-3 border-b border-border p-3">
     <FlaskConical class="h-5 w-5 text-text-muted" />

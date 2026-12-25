@@ -122,7 +122,14 @@
           collections = loaded
           onCollectionState?.(loaded.length === 0)
           const ids = new Set(loaded.map((col) => col.id))
-          for (const id of Object.keys(requests)) if (!ids.has(id)) delete requests[id]
+          for (const id of requestVersions.keys()) {
+            if (ids.has(id)) continue
+            requestVersions.delete(id)
+            expanded.delete(id)
+            delete requestLoading[id]
+            delete requestErrors[id]
+            delete requests[id]
+          }
           await Promise.all([...expanded].filter((id) => ids.has(id)).map((id) => loadRequests(id)))
           error = null
         } catch (e) { error = String(e); onCollectionState?.(false) }
@@ -196,8 +203,17 @@
   }
 
   function toggleExpand(id: string) {
-    if (expanded.has(id)) expanded.delete(id)
-    else { expanded.add(id); void loadRequests(id) }
+    if (expanded.has(id)) {
+      expanded.delete(id)
+      // Release full request bodies and ignore any result that arrives after collapse.
+      requestVersions.set(id, (requestVersions.get(id) ?? 0) + 1)
+      delete requests[id]
+      delete requestLoading[id]
+      delete requestErrors[id]
+    } else {
+      expanded.add(id)
+      void loadRequests(id)
+    }
   }
 
   function loadRequest(req: SavedRequest) {
@@ -421,7 +437,7 @@
         await invoke('move_request', { id: dragItem.id, collectionId: targetId })
       }
       dragItem = null
-      if (!expanded.has(targetId)) toggleExpand(targetId)
+      expanded.add(targetId)
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
       error = String(e)
