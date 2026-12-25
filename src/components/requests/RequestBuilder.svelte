@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import { SvelteMap } from 'svelte/reactivity'
+  import { authTypes, bodyTypes, configTabs, createRestDraft, methods, REST_DRAFT_STORAGE_KEY, restDraftFields, restoreRestDrafts, serializeRestDrafts, type AuthType, type BodyType, type HttpMethod, type KeyValue, type RestDraft } from '../../lib/restDraftStorage'
   import Welcome from '../workspace/Welcome.svelte'
   import { t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
@@ -24,9 +26,6 @@
   } from '@lucide/svelte'
   import { activeEnvironmentStore, loadRequestStore, type SavedRequestData } from '../../lib/stores'
 
-  type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'
-  type KeyValue = { key: string; value: string; enabled: boolean }
-  type AuthType = 'none' | 'basic' | 'bearer' | 'api_key' | 'o_auth2' | 'o_auth1' | 'aws_sig_v4' | 'hawk'
   type CodeLanguage = 'curl' | 'fetch' | 'python' | 'go'
   type ResponseTab = 'body' | 'headers' | 'examples' | 'compare'
   type ResponseBodyMode = 'formatted' | 'raw' | 'preview'
@@ -60,7 +59,7 @@
     url: string
     headers: KeyValue[]
     params: KeyValue[]
-    body_type: 'none' | 'json' | 'form_data' | 'x_www_form_urlencoded' | 'raw'
+    body_type: BodyType
     body: string
     auth: AuthConfig
     settings: RequestSettings
@@ -121,47 +120,7 @@
     created_at: string
   }
 
-  type RequestDraft = {
-    tabId: string
-    requestId: string | null
-    collectionId: string | null
-    name: string
-    method: HttpMethod
-    url: string
-    headers: KeyValue[]
-    params: KeyValue[]
-    bodyType: RequestConfig['body_type']
-    body: string
-    authType: AuthType
-    authUsername: string
-    authPassword: string
-    authToken: string
-    authApiKey: string
-    authKeyName: string
-    authKeyIn: 'header' | 'query'
-    oauth2AccessToken: string
-    oauth2TokenType: string
-    oauth2RefreshToken: string
-    oauth1ConsumerKey: string
-    oauth1ConsumerSecret: string
-    oauth1Token: string
-    oauth1TokenSecret: string
-    awsAccessKeyId: string
-    awsSecretAccessKey: string
-    awsRegion: string
-    awsService: string
-    hawkId: string
-    hawkKey: string
-    hawkAlgorithm: string
-    settingsTimeoutMs: number
-    settingsConnectTimeoutMs: number
-    settingsFollowRedirects: boolean
-    settingsVerifySsl: boolean
-    settingsProxyUrl: string
-    settingsUseCookieJar: boolean
-    preRequestScript: string
-    testScript: string
-    configTab: 'params' | 'headers' | 'body' | 'auth' | 'scripts' | 'settings'
+  type RequestDraft = RestDraft & {
     responseTab: ResponseTab
     responseBodyMode: ResponseBodyMode
     responseSearch: string
@@ -170,7 +129,6 @@
     error: string | null
     loading: boolean
     scriptExecutionMessage: string | null
-    dirty: boolean
   }
 
   let { embedded = false, emptyCollections = false, onImport = () => {} }: { embedded?: boolean; emptyCollections?: boolean; onImport?: () => void } = $props()
@@ -178,10 +136,6 @@
   let requestUrlInput = $state<HTMLInputElement>()
   let sendButton = $state<HTMLButtonElement>()
 
-  const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
-  const bodyTypes: RequestConfig['body_type'][] = ['none', 'json', 'form_data', 'x_www_form_urlencoded', 'raw']
-  const authTypes: AuthType[] = ['none', 'basic', 'bearer', 'api_key', 'o_auth2', 'o_auth1', 'aws_sig_v4', 'hawk']
-  const configTabs: RequestDraft['configTab'][] = ['params', 'headers', 'body', 'auth', 'scripts', 'settings']
   const responseTabs: { value: ResponseTab; label: string }[] = [
     { value: 'body', label: 'Body' },
     { value: 'headers', label: 'Headers' },
@@ -255,57 +209,18 @@
   }
 
   function createBlankDraft(collectionId: string | null = null): RequestDraft {
-    return {
-      tabId: newId(),
-      requestId: null,
-      collectionId,
-      name: 'Untitled Request',
-      method: 'GET',
-      url: '',
-      headers: [],
-      params: [],
-      bodyType: 'none',
-      body: '',
-      authType: 'none',
-      authUsername: '',
-      authPassword: '',
-      authToken: '',
-      authApiKey: '',
-      authKeyName: '',
-      authKeyIn: 'header',
-      oauth2AccessToken: '',
-      oauth2TokenType: 'Bearer',
-      oauth2RefreshToken: '',
-      oauth1ConsumerKey: '',
-      oauth1ConsumerSecret: '',
-      oauth1Token: '',
-      oauth1TokenSecret: '',
-      awsAccessKeyId: '',
-      awsSecretAccessKey: '',
-      awsRegion: 'us-east-1',
-      awsService: 'execute-api',
-      hawkId: '',
-      hawkKey: '',
-      hawkAlgorithm: 'sha256',
-      settingsTimeoutMs: 120000,
-      settingsConnectTimeoutMs: 30000,
-      settingsFollowRedirects: true,
-      settingsVerifySsl: true,
-      settingsProxyUrl: '',
-      settingsUseCookieJar: false,
-      preRequestScript: '',
-      testScript: '',
-      configTab: 'params',
-      responseTab: 'body',
-      responseBodyMode: 'formatted',
-      responseSearch: '',
-      responseCompareExampleId: '',
-      response: null,
-      error: null,
-      loading: false,
-      scriptExecutionMessage: null,
-      dirty: false,
-    }
+    return { ...createRestDraft(newId()), ...emptyResponse, collectionId }
+  }
+
+  const emptyResponse = {
+    responseTab: 'body' as const,
+    responseBodyMode: 'formatted' as const,
+    responseSearch: '',
+    responseCompareExampleId: '',
+    response: null,
+    error: null,
+    loading: false,
+    scriptExecutionMessage: null,
   }
 
   const initialDraft = createBlankDraft()
@@ -340,8 +255,8 @@
   let hawkId = $state('')
   let hawkKey = $state('')
   let hawkAlgorithm = $state('sha256')
-  let settingsTimeoutMs = $state(120000)
-  let settingsConnectTimeoutMs = $state(30000)
+  let settingsTimeoutMs = $state<number | undefined>(120000)
+  let settingsConnectTimeoutMs = $state<number | undefined>(30000)
   let settingsFollowRedirects = $state(true)
   let settingsVerifySsl = $state(true)
   let settingsProxyUrl = $state('')
@@ -365,6 +280,7 @@
   let newCollectionName = $state('')
   let savingRequest = $state(false)
   let saveError = $state<string | null>(null)
+  const saveNotices = new SvelteMap<string, string>()
   let collections = $state<Collection[]>([])
   let activeEnvVars = $state<{ key: string; value: string; enabled: boolean }[]>([])
   let showImportCurlDialog = $state(false)
@@ -381,11 +297,11 @@
   let responseActionMessage = $state<string | null>(null)
   let scriptExecutionMessage = $state<string | null>(null)
 
-  let envSuggestions = $derived(
+  let envSuggestions = $derived(Array.from(new Set(
     activeEnvVars
       .filter((variable) => variable.enabled && variable.key.trim())
       .map((variable) => `{{${variable.key.trim()}}}`),
-  )
+  )))
 
   function markDirty() {
     currentDirty = true
@@ -481,13 +397,12 @@
     }
   }
 
-  function snapshotCurrentDraft(): RequestDraft {
-    const existing = requestTabs.find((tab) => tab.tabId === activeRequestTabId) ?? initialDraft
+  function snapshotCurrentRequest(): RestDraft {
     return {
-      ...existing,
+      tabId: activeRequestTabId,
       requestId: currentRequestId,
       collectionId: currentCollectionId,
-      name: saveName.trim() || existing.name,
+      name: saveName,
       method,
       url,
       headers: cloneRows(headers),
@@ -515,8 +430,8 @@
       hawkId,
       hawkKey,
       hawkAlgorithm,
-      settingsTimeoutMs,
-      settingsConnectTimeoutMs,
+      settingsTimeoutMs: settingsTimeoutMs ?? null,
+      settingsConnectTimeoutMs: settingsConnectTimeoutMs ?? null,
       settingsFollowRedirects,
       settingsVerifySsl,
       settingsProxyUrl,
@@ -524,6 +439,13 @@
       preRequestScript,
       testScript,
       configTab,
+      dirty: currentDirty,
+    }
+  }
+
+  function snapshotCurrentDraft(): RequestDraft {
+    return {
+      ...snapshotCurrentRequest(),
       responseTab,
       responseBodyMode,
       responseSearch,
@@ -532,7 +454,6 @@
       error,
       loading,
       scriptExecutionMessage,
-      dirty: currentDirty,
     }
   }
 
@@ -575,8 +496,8 @@
     hawkId = draft.hawkId
     hawkKey = draft.hawkKey
     hawkAlgorithm = draft.hawkAlgorithm
-    settingsTimeoutMs = draft.settingsTimeoutMs
-    settingsConnectTimeoutMs = draft.settingsConnectTimeoutMs
+    settingsTimeoutMs = draft.settingsTimeoutMs ?? undefined
+    settingsConnectTimeoutMs = draft.settingsConnectTimeoutMs ?? undefined
     settingsFollowRedirects = draft.settingsFollowRedirects
     settingsVerifySsl = draft.settingsVerifySsl
     settingsProxyUrl = draft.settingsProxyUrl
@@ -657,8 +578,28 @@
     applyDraft(clone)
   }
 
+  let discardDialog: HTMLDialogElement
+  let pendingDiscard = $state<RequestDraft | null>(null)
+
   function closeRequestTab(tabId: string = activeRequestTabId) {
+    const tab = requestTabs.find((entry) => entry.tabId === tabId)
+    if (!tab || showSaveDialog || discardDialog.open) return
+    if (tabDirty(tab)) {
+      pendingDiscard = tab
+      discardDialog.showModal()
+      return
+    }
+    removeRequestTab(tabId)
+  }
+
+  function discardRequestTab() {
+    if (pendingDiscard) removeRequestTab(pendingDiscard.tabId)
+    discardDialog.close()
+  }
+
+  function removeRequestTab(tabId: string) {
     cancelAttempt(tabId)
+    saveNotices.delete(tabId)
     if (requestTabs.length === 1) {
       const draft = createBlankDraft()
       requestTabs = [draft]
@@ -1764,11 +1705,18 @@
   }
 
   function loadFromStore(data: SavedRequestData) {
+    if (showSaveDialog || discardDialog?.open) return
     welcomeDismissed = true
     persistActiveDraft()
-    const existing = requestTabs.find((tab) => tab.requestId === data.id)
-    if (existing) {
-      switchRequestTab(existing.tabId)
+    const index = requestTabs.findIndex((tab) => tab.requestId === data.id)
+    if (index >= 0) {
+      const current = requestTabs[index]
+      const draft = current.dirty
+        ? { ...current, collectionId: data.collectionId }
+        : { ...current, ...restDraftFields(parseSavedDraft(data)), tabId: current.tabId, configTab: current.configTab }
+      requestTabs[index] = draft
+      activeRequestTabId = draft.tabId
+      applyDraft(draft)
       return
     }
 
@@ -1779,13 +1727,15 @@
   }
 
   async function openSaveDialog() {
+    const originId = activeRequestTabId
     try {
       collections = await invoke<Collection[]>('list_collections')
     } catch (e) {
       error = `Could not load collections: ${String(e)}`
       return
     }
-    saveCollectionId = currentCollectionId || collections[0]?.id || ''
+    if (activeRequestTabId !== originId || discardDialog.open) return
+    saveCollectionId = collections.find((collection) => collection.id === currentCollectionId)?.id ?? collections[0]?.id ?? ''
     newCollectionName = collections.length === 0 && url === '900api://local-example/hello' ? 'Getting Started' : ''
     saveError = null
     if (!saveName.trim()) saveName = `${method} ${url}`
@@ -1808,7 +1758,7 @@
     saveError = null
     const originId = activeRequestTabId
     const draft = snapshotCurrentDraft()
-    const savedSnapshot = JSON.stringify(draft)
+    const savedSnapshot = JSON.stringify(restDraftFields(draft))
     let targetCollectionId = saveCollectionId
     let savedId = draft.requestId
     const payload = {
@@ -1836,7 +1786,7 @@
       const index = requestTabs.findIndex((tab) => tab.tabId === originId)
       if (index !== -1) {
         const current = requestTabs[index]
-        const unchanged = JSON.stringify(current) === savedSnapshot
+        const unchanged = JSON.stringify(restDraftFields({ ...current, configTab: draft.configTab })) === savedSnapshot
         requestTabs[index] = { ...current, requestId: savedId, collectionId: targetCollectionId, dirty: unchanged ? false : current.dirty }
         requestTabs = requestTabs
         if (activeRequestTabId === originId) {
@@ -1845,11 +1795,26 @@
           if (unchanged) currentDirty = false
         }
       }
+      saveNotices.delete(originId)
       showSaveDialog = false
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
-      saveError = String(e)
-      if (!showSaveDialog && activeRequestTabId === originId) error = String(e)
+      if (draft.requestId && String(e) === `Not found: Request ${draft.requestId}`) {
+        const index = requestTabs.findIndex((tab) => tab.tabId === originId)
+        if (index >= 0) {
+          requestTabs[index] = { ...requestTabs[index], requestId: null, collectionId: null, dirty: true }
+          if (activeRequestTabId === originId) {
+            currentRequestId = null
+            currentCollectionId = null
+            currentDirty = true
+          }
+          showSaveDialog = false
+          saveNotices.set(originId, 'The saved request was removed. Your edits are still in this tab. Choose a collection the next time you save.')
+        }
+      } else {
+        saveError = String(e)
+        if (!showSaveDialog && activeRequestTabId === originId) error = String(e)
+      }
     } finally {
       savingRequest = false
     }
@@ -1897,6 +1862,44 @@
     applyDraft(draft)
   }
 
+  let storageWarning = $state<string | null>(null)
+
+  try {
+    const restored = restoreRestDrafts(window.localStorage.getItem(REST_DRAFT_STORAGE_KEY))
+    if (restored.invalid) storageWarning = 'Some REST draft data could not be restored.'
+    if (restored.session) {
+      const { tabs, activeTabId } = restored.session
+      const restoredTabs = tabs.map((draft) => ({ ...draft, ...emptyResponse }))
+      requestTabs = restoredTabs
+      activeRequestTabId = activeTabId
+      welcomeDismissed = restored.session.welcomeDismissed
+      applyDraft(restoredTabs.find((tab) => tab.tabId === activeTabId) ?? restoredTabs[0])
+    }
+  } catch {
+    storageWarning = 'REST draft storage is unavailable.'
+  }
+
+  function serializeRequestTabs() {
+    return serializeRestDrafts({
+      tabs: requestTabs.map((tab) => tab.tabId === activeRequestTabId ? snapshotCurrentRequest() : tab),
+      activeTabId: activeRequestTabId,
+      welcomeDismissed,
+    })
+  }
+
+  let previousDraftSnapshot = serializeRequestTabs()
+  $effect.pre(() => {
+    const snapshot = serializeRequestTabs()
+    if (snapshot === previousDraftSnapshot) return
+    previousDraftSnapshot = snapshot
+    try {
+      window.localStorage.setItem(REST_DRAFT_STORAGE_KEY, snapshot)
+      storageWarning = null
+    } catch {
+      storageWarning = 'REST drafts could not be stored on this device. Save your changes to a collection before quitting.'
+    }
+  })
+
   const unsubLoad = loadRequestStore.subscribe((data) => {
     if (data) loadFromStore(data)
   })
@@ -1905,21 +1908,24 @@
   })
 
   $effect(() => {
-    const newRequestHandler = (event: Event) => {
+    const whileEditing = <T>(run: (argument: T) => void) => (argument: T) => {
+      if (!discardDialog.open) run(argument)
+    }
+    const newRequestHandler = whileEditing((event: Event) => {
       const detail = (event as CustomEvent<{ collectionId?: string }>).detail
       if (!showSaveDialog) {
         if (!welcomeDismissed && emptyCollections && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty && !detail?.collectionId) void startFirstRequest()
         else { welcomeDismissed = true; newRequestTab(detail?.collectionId ?? null) }
       }
-    }
-    const localHandler = () => { if (!showSaveDialog) openLocalExample() }
-    const sendHandler = () => { welcomeDismissed = true; sendRequest() }
-    const saveHandler = () => { welcomeDismissed = true; saveOrPrompt() }
-    const duplicateHandler = () => { if (!showSaveDialog) duplicateActiveTab() }
-    const closeHandler = () => { if (!showSaveDialog) closeRequestTab() }
-    const historyHandler = (event: Event) => { if (!showSaveDialog) openHistoryEntry((event as CustomEvent<HistoryEntry>).detail) }
-    const importCurlHandler = () => openImportCurlDialog()
-    const codeSnippetsHandler = () => openCodeDialog()
+    })
+    const localHandler = whileEditing(() => { if (!showSaveDialog) openLocalExample() })
+    const sendHandler = whileEditing(() => { welcomeDismissed = true; sendRequest() })
+    const saveHandler = whileEditing(() => { welcomeDismissed = true; saveOrPrompt() })
+    const duplicateHandler = whileEditing(() => { if (!showSaveDialog) duplicateActiveTab() })
+    const closeHandler = () => closeRequestTab()
+    const historyHandler = whileEditing((event: Event) => { if (!showSaveDialog) openHistoryEntry((event as CustomEvent<HistoryEntry>).detail) })
+    const importCurlHandler = whileEditing(() => openImportCurlDialog())
+    const codeSnippetsHandler = whileEditing(() => openCodeDialog())
 
     window.addEventListener('900api:try-local-request', localHandler)
     window.addEventListener('900api:new-request', newRequestHandler)
@@ -1945,6 +1951,33 @@
     }
   })
 </script>
+
+{#if storageWarning}
+  <p role="alert" class="border-b border-border bg-surface px-3 py-2 text-sm text-warning">{storageWarning}</p>
+{/if}
+
+<dialog
+  bind:this={discardDialog}
+  aria-labelledby="discard-request-title"
+  aria-describedby="discard-request-description"
+  onclose={() => { if (!discardDialog.open) pendingDiscard = null }}
+  onkeydown={(event) => {
+    if (event.metaKey || event.ctrlKey) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }}
+  class="m-auto w-96 max-w-[calc(100%-2rem)] rounded-lg border border-border bg-bg p-6 text-text shadow-xl backdrop:bg-black/50"
+>
+  <h2 id="discard-request-title" class="text-lg font-semibold">Discard unsaved changes?</h2>
+  <p id="discard-request-description" class="mt-2 text-sm text-text-muted">
+    Closing {pendingDiscard ? tabTitle(pendingDiscard) : 'this tab'} will discard its unsaved changes.
+  </p>
+  <div class="mt-5 flex justify-end gap-2">
+    <button class="rounded-md border border-border bg-surface px-4 py-2 text-sm" onclick={() => discardDialog.close()}>Keep editing</button>
+    <button class="rounded-md bg-error px-4 py-2 text-sm font-medium text-white" onclick={discardRequestTab}>Discard changes</button>
+  </div>
+</dialog>
 
 {#if embedded && emptyCollections && !welcomeDismissed && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty}
   <Welcome onOffline={openLocalExample} {onImport} onNew={startFirstRequest} />
@@ -2047,6 +2080,9 @@
     </div>
   </div>
 
+  {#if saveNotices.get(activeRequestTabId)}
+    <div role="alert" class="px-4 py-2 text-sm text-warning">{saveNotices.get(activeRequestTabId)}</div>
+  {/if}
   {#if curlError}<div role="alert" class="px-4 py-2 text-xs text-warning">{curlError}</div>{/if}
 
   <div class="flex shrink-0 overflow-x-auto border-b border-border">
@@ -2593,7 +2629,7 @@
       <fieldset class="space-y-3" disabled={savingRequest}>
         <div>
           <label for="save-name-input" class="mb-1 block text-xs font-medium text-text-muted">Name</label>
-          <input id="save-name-input" type="text" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveName} placeholder="Request name" />
+          <input id="save-name-input" type="text" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveName} oninput={markDirty} placeholder="Request name" />
         </div>
         <div>
           <label for="save-collection-select" class="mb-1 block text-xs font-medium text-text-muted">Collection</label>

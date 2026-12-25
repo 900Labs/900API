@@ -63,6 +63,15 @@ The validator requires exactly one nonempty canonical file for each package type
 
 The package set may also contain nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives. The workflow generates `SHA256SUMS.txt` after assembly. A separate publish job verifies the completed draft and its checksums before making it public. Every stale, duplicate, differently named, or unexpected package fails validation. Use the [platform smoke tests](PUBLIC_RELEASE.md#install-and-upgrade-smoke-test) to verify installation, offline setup, and upgrades.
 
+## Desktop recovery and migration checks
+
+Use an isolated app profile and synthetic values.
+
+1. Edit two REST tabs. Switch to GraphQL and back, quit fully and reopen. Check both edits, active tab, and environment. Verify no automatic send or response replay.
+2. Close an edited tab. Try Escape, **Keep editing**, then **Discard changes**. Restart and confirm only the discarded tab is gone. Delete a saved request while editing it and verify that saving preserves the changes for a new copy.
+3. Import a Postman collection with variables, inherited authentication, a request with `noauth`, and an unsupported file field. Review warnings, select **Use environment**, and check the request configuration. Delete that environment and verify **No environment** after restart.
+4. Save a workspace backup containing nested folders, a request, a saved example, and an environment. Cancel a restore, then restore twice. Verify distinct copies, intact originals, and unchanged history. Try a malformed file and confirm nothing was added.
+
 ## Review Standard
 
 - User-facing behavior and documentation must agree.

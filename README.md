@@ -89,6 +89,8 @@ You can reopen the saved example and send it again in the desktop app. The comma
 
 While a request is running, choose **Cancel** to stop waiting and send again. You can switch tabs while a request runs and return to the original tab to see its result.
 
+The current source build keeps open REST tabs when you switch tools or restart. Reopening the app never sends a request. Closing a modified tab asks whether to keep editing or discard the changes. If someone deletes the saved request while you edit it, select **Save** again to choose a collection for your copy.
+
 For low-bandwidth use, choose a small endpoint for the first test. 900API does not contact a 900 Labs service during this flow.
 
 ## Collections, Environments, and Git
@@ -98,6 +100,21 @@ Collections store reusable requests, scripts, request settings, and saved respon
 The Git Sync screen exports a selected local collection into a versioned `900api.collection/v1` JSON file. Importing a synced file writes the complete collection back into SQLite. Existing collections with the same portable ID are replaced in one database transaction, which keeps Git round trips predictable.
 
 Collection files can contain credentials if you save literal authentication values. Use environment variables for secrets and review files before committing them.
+
+### Import a Postman collection
+
+In the current source build, choose **Import collection** in the Collections pane and open a Postman v2.1 JSON file. 900API creates a collection and puts collection variables in a separate local environment. Choose **Use environment** to activate it. The previous selection stays active until you switch. If the selected environment is deleted, REST uses **No environment**.
+
+Check the summary before sending. Basic, Bearer, and API key authentication can come from the collection, a folder, or the request. The closest setting wins, including an explicit **No Auth**. Folders are flattened. Review warnings about unsupported authentication, scripts, examples, file fields, unsupported methods, or incomplete URLs and bodies.
+
+### Back up or move your workspace
+
+1. Save any drafts you want to move. In the current source build, open **Settings → Backup and restore → Save backup**. Choose a JSON file in your home folder.
+2. Keep the file private. It contains collections and folders, saved requests with their scripts and settings, saved examples, and all environments. Credentials and environment values are stored in plain text.
+3. To move to another computer, copy the file into that computer's home folder. In **Settings**, select **Choose backup to restore**, check the filename, then select **Restore copies**.
+4. Check the counts and select the intended environment before sending. Existing data stays in place. Restored top-level collections and environments with matching names get a `(restored)` suffix.
+
+Backups exclude request history, open drafts, and app preferences. They are limited to 64 MiB. Use a collection export for Git or the CLI.
 
 ## CLI
 
@@ -134,6 +151,8 @@ The desktop app stores working data in its operating-system application data dir
 - `sync-config.json` for Git Sync settings
 - `plugins.json` for plugin manifest metadata
 - `team-workspaces.json` for local workspace planning metadata
+
+The desktop WebView stores open REST drafts locally, including literal credentials typed into request fields. It remembers the selected environment ID separately. Close sensitive tabs before leaving a shared computer. When draft storage is unavailable or full, save important edits to a collection before quitting.
 
 Optional JSON state is written through a recoverable temporary-file flow. If an optional state file is malformed, 900API moves it to a timestamped `.corrupt-*` backup, starts with defaults, and logs the problem.
 

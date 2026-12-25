@@ -239,7 +239,7 @@ pub async fn introspect_graphql_schema(
         .map_err(|e| e.to_string())
 }
 
-fn with_db<F, T>(state: &tauri::State<'_, AppState>, f: F) -> Result<T, String>
+pub(crate) fn with_db<F, T>(state: &tauri::State<'_, AppState>, f: F) -> Result<T, String>
 where
     F: FnOnce(&Database) -> Result<T, crate::db::DbError>,
 {
@@ -1021,20 +1021,53 @@ pub fn team_unshare_collection(
         .map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize)]
+pub struct PostmanEnvironment {
+    id: String,
+    name: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct PostmanImportResult {
+    #[serde(flatten)]
+    collection: Collection,
+    environment: Option<PostmanEnvironment>,
+    request_count: usize,
+    warnings: Vec<String>,
+}
+
 #[tauri::command]
 pub async fn import_postman(
     state: tauri::State<'_, AppState>,
     path: String,
-) -> Result<Collection, String> {
+) -> Result<PostmanImportResult, String> {
     let source = validate_user_file_path(&path)?;
-    let (name, description, requests) = tokio::task::spawn_blocking(move || {
-        import::import_postman_collection(&source).map_err(|error| error.to_string())
+    let imported = tokio::task::spawn_blocking(move || {
+        import::import_postman_details(&source).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("Import task failed: {error}"))??;
-
-    with_db(&state, |db| {
-        db.import_requests_collection(&name, description.as_deref(), &requests)
+    let variables = if imported.variables.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&imported.variables).map_err(|e| e.to_string())?)
+    };
+    let (collection, environment) = with_db(&state, |db| {
+        db.import_requests_with_environment(
+            &imported.name,
+            imported.description.as_deref(),
+            &imported.requests,
+            variables.as_deref(),
+        )
+    })?;
+    Ok(PostmanImportResult {
+        collection,
+        environment: environment.map(|env| PostmanEnvironment {
+            id: env.id,
+            name: env.name,
+        }),
+        request_count: imported.requests.len(),
+        warnings: imported.warnings,
     })
 }
 

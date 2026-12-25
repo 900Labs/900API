@@ -40,6 +40,12 @@
     settings: string
   }
 
+  type PostmanSummary = {
+    name: string
+    request_count: number
+    environment: { id: string; name: string } | null
+    warnings: string[]
+  }
   type VisibleCollection = Collection & { depth: number }
   type DragItem =
     | { type: 'collection'; id: string }
@@ -64,6 +70,7 @@
   let renameTarget = $state<ContextMenu>(null)
   let renameValue = $state('')
   let error = $state<string | null>(null)
+  let importSummary = $state<PostmanSummary | null>(null)
 
   const methodColors: Record<string, string> = {
     GET: 'text-success',
@@ -346,6 +353,7 @@
   }
 
   async function importCollection() {
+    importSummary = null
     try {
       const path = await open({
         filters: [{ name: 'API collections', extensions: ['json', 'yaml', 'yml'] }],
@@ -356,7 +364,7 @@
           await invoke('import_collection_file', { path })
         } catch (nativeError) {
           try {
-            await invoke('import_postman', { path })
+            importSummary = await invoke<PostmanSummary>('import_postman', { path })
           } catch (postmanError) {
             try {
               await invoke('import_openapi', { path })
@@ -367,7 +375,7 @@
             }
           }
         }
-        await loadCollections()
+        if (importSummary?.environment) window.dispatchEvent(new CustomEvent('900api:environments-changed'))
         window.dispatchEvent(new CustomEvent('900api:collections-changed'))
       }
     } catch (e) {
@@ -485,6 +493,28 @@
 
   {#if error}
     <div class="border-b border-border bg-error/10 px-3 py-2 text-xs text-error">{error}</div>
+  {/if}
+  {#if importSummary}
+    <div role="status" class="max-h-40 shrink-0 overflow-y-auto break-words border-b border-border px-3 py-2 text-xs">
+      <p class="font-medium">Imported {importSummary.request_count} {importSummary.request_count === 1 ? 'request' : 'requests'} into {importSummary.name}.</p>
+      {#if importSummary.environment}
+        <p class="mt-1 text-text-muted">Variables saved in “{importSummary.environment.name}”.</p>
+        <button class="mt-2 text-accent underline" onclick={() => {
+          window.dispatchEvent(new CustomEvent('900api:select-environment', { detail: { id: importSummary?.environment?.id } }))
+        }}>Use environment</button>
+      {/if}
+      <button class="mt-2 text-text-muted underline" class:ml-2={!!importSummary.environment} onclick={() => (importSummary = null)}>Dismiss</button>
+      {#if importSummary.warnings.length}
+        <details class="mt-2">
+          <summary class="cursor-pointer text-warning">Review {importSummary.warnings.length} {importSummary.warnings.length === 1 ? 'warning' : 'warnings'}</summary>
+          <ul class="mt-1 list-disc space-y-1 pl-4">
+            {#each importSummary.warnings as warning}
+              <li>{warning}</li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
+    </div>
   {/if}
 
   <div

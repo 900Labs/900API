@@ -11,6 +11,8 @@ The desktop app keeps working data in its operating-system application data dire
 - plugin manifest metadata
 - local workspace planning metadata
 
+The WebView stores open REST tabs on this device. These drafts include literal request values, authentication fields, and scripts in plain text, even before you save a request. They exclude response data and in-flight work. The app remembers the selected environment ID separately. Close sensitive tabs before leaving a shared computer. A storage warning means recent edits may be unavailable on restart.
+
 Optional JSON state uses recoverable file writes. A malformed optional file is preserved as a timestamped corrupt backup and the app continues with defaults.
 
 The app can keep HTTP cookies locally when a request explicitly enables the cookie jar. Cookie persistence is off by default.
@@ -39,6 +41,8 @@ For repositories and shared exports:
 - review exported JSON, cURL, generated code, and documentation before sharing
 - keep private environment files outside version control
 - remove sensitive history entries when they are no longer needed
+
+**Workspace backups are private files.** They include every environment value, even when requests use variable references. They also include saved examples and scripts. Keep the JSON outside version control and shared folders. Restore adds copies and leaves existing records in place. Postman import can also add literal credentials to a local environment or saved request.
 
 ## Runtime Resources
 

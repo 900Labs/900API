@@ -9,12 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Recover open REST tabs after restart and confirm before discarding unsaved changes.
+- Save a private workspace backup from Settings and restore collections, folders, requests, saved examples, and environments as copies.
+- Review a Postman import summary and choose whether to activate its new local environment.
 - Cancel a REST request from its tab and send again immediately.
 - Windows x64 offline setup package with the Microsoft Edge WebView2 Evergreen Standalone Installer bundled.
 - A localized REST welcome screen with actions to try the local example, import a collection, or start a request.
 
 ### Fixed
 
+- Preserve unsaved REST edits across tool switches and repeated opens of a saved request. Detect deleted requests on save and keep the draft editable.
+- Remember the selected environment across restarts. A missing selection falls back to **No environment**.
+- Preserve Postman collection variables and inherited Basic, Bearer, and API key authentication. Flag skipped or incomplete content.
 - Keep delayed REST responses, errors, and script results in the tab that started the request.
 
 ## [0.3.0] - 2026-12-04

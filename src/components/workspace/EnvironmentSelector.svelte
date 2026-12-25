@@ -23,6 +23,16 @@
   let showNew = $state(false)
   let loading = $state(false)
   let error = $state<string | null>(null)
+  let loadVersion = 0
+  const selectionKey = '900api-active-environment'
+
+  function readSelection() {
+    try {
+      return localStorage.getItem(selectionKey)
+    } catch {
+      return ''
+    }
+  }
 
   function parseVariables(env: Environment | undefined): EnvVariable[] {
     if (!env) return []
@@ -34,8 +44,13 @@
   }
 
   function selectEnvironment(id: string) {
-    selectedId = id
     const env = environments.find((item) => item.id === id)
+    selectedId = env?.id ?? ''
+    try {
+      localStorage.setItem(selectionKey, selectedId)
+    } catch {
+      error = 'Your environment selection will last for this session only.'
+    }
     if (!env) {
       activeEnvironmentStore.set(null)
       return
@@ -47,23 +62,22 @@
     })
   }
 
-  async function loadEnvironments() {
+  async function loadEnvironments(preferredId?: string | null) {
+    const version = ++loadVersion
     loading = true
     error = null
     try {
-      environments = await invoke<Environment[]>('list_environments')
-      if (selectedId && environments.some((env) => env.id === selectedId)) {
-        selectEnvironment(selectedId)
-      } else if (environments.length > 0) {
-        selectEnvironment(environments[0].id)
-      } else {
-        selectedId = ''
-        activeEnvironmentStore.set(null)
-      }
+      const loaded = await invoke<Environment[]>('list_environments')
+      if (version !== loadVersion) return
+      environments = loaded
+      // Only a first launch can default to the first environment. A missing
+      // selection must never silently redirect a recovered draft elsewhere.
+      const id = preferredId === null ? loaded[0]?.id : preferredId ?? selectedId
+      selectEnvironment(id ?? '')
     } catch (e) {
-      error = String(e)
+      if (version === loadVersion) error = String(e)
     } finally {
-      loading = false
+      if (version === loadVersion) loading = false
     }
   }
 
@@ -75,23 +89,23 @@
       newEnvName = ''
       showNew = false
       selectEnvironment(env.id)
+      window.dispatchEvent(new CustomEvent('900api:environments-changed'))
     } catch (e) {
       error = String(e)
     }
   }
 
   $effect(() => {
-    loadEnvironments()
+    loadEnvironments(readSelection())
 
-    const refresh = () => loadEnvironments()
     const selectHandler = (event: Event) => {
       const id = (event as CustomEvent<{ id?: string }>).detail?.id
-      if (id) selectEnvironment(id)
+      void loadEnvironments(id)
     }
-    window.addEventListener('900api:environments-changed', refresh)
+    window.addEventListener('900api:environments-changed', selectHandler)
     window.addEventListener('900api:select-environment', selectHandler)
     return () => {
-      window.removeEventListener('900api:environments-changed', refresh)
+      window.removeEventListener('900api:environments-changed', selectHandler)
       window.removeEventListener('900api:select-environment', selectHandler)
     }
   })
@@ -103,7 +117,7 @@
     id="workspace-environment-select"
     class="h-8 max-w-48 rounded border border-border bg-surface px-2 text-xs outline-none focus:border-accent"
     bind:value={selectedId}
-    onchange={() => selectEnvironment(selectedId)}
+    onchange={(event) => selectEnvironment(event.currentTarget.value)}
     disabled={loading}
   >
     <option value="">No environment</option>
@@ -114,7 +128,7 @@
   <button
     class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text"
     title="Refresh environments"
-    onclick={loadEnvironments}
+    onclick={() => loadEnvironments()}
   >
     <RefreshCw class="h-3.5 w-3.5" />
   </button>
@@ -126,6 +140,10 @@
     <Plus class="h-3.5 w-3.5" />
   </button>
 </div>
+
+{#if error && !showNew}
+  <span role="alert" class="absolute right-3 top-12 z-30 max-w-72 rounded-md border border-border bg-surface p-3 text-xs text-error">{error}</span>
+{/if}
 
 {#if showNew}
   <div class="absolute right-3 top-12 z-30 w-72 rounded-md border border-border bg-surface p-3 shadow-xl">

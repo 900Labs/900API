@@ -285,6 +285,16 @@
   })
 
   $effect(() => {
+    const unsubscribe = loadRequestStore.subscribe((request) => {
+      if (request) activeView = 'requests'
+    })
+
+    function openCollectionRequest(event: Event) {
+      if (activeView === 'collections' && (event as CustomEvent<{ collectionId?: string }>).detail?.collectionId) {
+        activeView = 'requests'
+      }
+    }
+
     function handleKeydown(event: KeyboardEvent) {
       const modifier = event.metaKey || event.ctrlKey
       if (modifier && event.key.toLowerCase() === 'k') {
@@ -296,18 +306,24 @@
       } else if (modifier && event.key.toLowerCase() === 's') {
         event.preventDefault()
         openRestAndDispatch('save-request')
-      } else if (modifier && event.key === 'Enter') {
+      } else if (modifier && event.key.toLowerCase() === 'w' && activeView === 'requests') {
+        event.preventDefault()
+        dispatchClientAction('close-request-tab')
+      } else if (modifier && event.key === 'Enter' && activeView === 'requests') {
         event.preventDefault()
         openRestAndDispatch('send-request')
       }
     }
 
     window.addEventListener('keydown', handleKeydown)
+    window.addEventListener('900api:new-request', openCollectionRequest)
     window.addEventListener('900api:collections-changed', loadSearchIndex)
     window.addEventListener('900api:history-changed', loadSearchIndex)
     window.addEventListener('900api:environments-changed', loadSearchIndex)
     return () => {
+      unsubscribe()
       window.removeEventListener('keydown', handleKeydown)
+      window.removeEventListener('900api:new-request', openCollectionRequest)
       window.removeEventListener('900api:collections-changed', loadSearchIndex)
       window.removeEventListener('900api:history-changed', loadSearchIndex)
       window.removeEventListener('900api:environments-changed', loadSearchIndex)
@@ -319,9 +335,10 @@
   <Sidebar bind:activeView />
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     <AppMenuBar groups={menuGroups} onOpenPalette={() => (showCommandPalette = true)} />
-    {#if activeView === 'requests'}
+    <div class={activeView === 'requests' ? 'min-h-0 flex-1' : 'hidden'}>
       <WorkspaceShell />
-    {:else if activeView === 'graphql'}
+    </div>
+    {#if activeView === 'graphql'}
       <GraphQLBuilder />
     {:else if activeView === 'websocket'}
       <WebSocketClient />

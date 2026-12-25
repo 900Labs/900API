@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use thiserror::Error;
 
+pub(crate) mod backup;
+
 #[cfg(test)]
 mod tests;
 
@@ -687,6 +689,23 @@ impl Database {
         description: Option<&str>,
         requests: &[crate::import::ImportedRequest],
     ) -> Result<crate::models::Collection, DbError> {
+        self.import_requests_with_environment(name, description, requests, None)
+            .map(|result| result.0)
+    }
+
+    pub fn import_requests_with_environment(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        requests: &[crate::import::ImportedRequest],
+        variables: Option<&str>,
+    ) -> Result<
+        (
+            crate::models::Collection,
+            Option<crate::models::Environment>,
+        ),
+        DbError,
+    > {
         let transaction = self.conn.unchecked_transaction()?;
 
         let id = uuid::Uuid::new_v4().to_string();
@@ -710,14 +729,11 @@ impl Database {
             updated_at: now,
         };
 
-        for request in requests {
+        // A newly inserted collection has no existing rows to sort around.
+        for (index, request) in requests.iter().enumerate() {
             let request_id = uuid::Uuid::new_v4().to_string();
             let now = chrono::Utc::now().to_rfc3339();
-            let sort_order: i32 = transaction.query_row(
-                "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM requests WHERE collection_id = ?1",
-                params![collection.id],
-                |row| row.get(0),
-            )?;
+            let sort_order = index + 1;
             transaction.execute(
                 "INSERT INTO requests (id, collection_id, name, method, url, headers, params, body_type, body, auth_type, auth_config, pre_request_script, test_script, settings, sort_order, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
@@ -743,8 +759,35 @@ impl Database {
             )?;
         }
 
+        let environment = if let Some(variables) = variables {
+            let id = uuid::Uuid::new_v4().to_string();
+            let now = chrono::Utc::now().to_rfc3339();
+            let existing_names: HashSet<String> = transaction
+                .prepare("SELECT name FROM environments")?
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            let mut env_name = format!("{name} (Postman)");
+            let mut suffix = 2;
+            while existing_names.contains(&env_name) {
+                env_name = format!("{name} (Postman {suffix})");
+                suffix += 1;
+            }
+            transaction.execute(
+                "INSERT INTO environments (id, name, variables, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, env_name, variables, now, now],
+            )?;
+            Some(crate::models::Environment {
+                id,
+                name: env_name,
+                variables: variables.to_string(),
+                created_at: now.clone(),
+                updated_at: now,
+            })
+        } else {
+            None
+        };
         transaction.commit()?;
-        Ok(collection)
+        Ok((collection, environment))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -798,10 +841,13 @@ impl Database {
         settings: &str,
     ) -> Result<(), DbError> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.conn.execute(
+        let affected_rows = self.conn.execute(
             "UPDATE requests SET name = ?2, method = ?3, url = ?4, headers = ?5, params = ?6, body_type = ?7, body = ?8, auth_type = ?9, auth_config = ?10, pre_request_script = ?11, test_script = ?12, settings = ?13, updated_at = ?14 WHERE id = ?1",
             params![id, name, method, url, headers, params, body_type, body, auth_type, auth_config, pre_request_script, test_script, settings, now],
         )?;
+        if affected_rows == 0 {
+            return Err(DbError::NotFound(format!("Request {id}")));
+        }
         Ok(())
     }
 

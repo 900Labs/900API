@@ -1,4 +1,5 @@
 mod auth;
+mod backup;
 mod commands;
 mod db;
 mod docs;
@@ -110,6 +111,8 @@ pub fn run() {
             commands::create_response_example,
             commands::delete_response_example,
             commands::move_request,
+            backup::export_workspace_backup,
+            backup::restore_workspace_backup,
             commands::export_collection,
             commands::export_openapi,
             commands::import_collection_file,

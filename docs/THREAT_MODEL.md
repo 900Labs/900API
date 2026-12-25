@@ -31,15 +31,19 @@ Large or endless responses can still consume memory or bandwidth. Response size 
 
 Importers parse data into typed structures. Portable collection imports validate schema, HTTP methods, and body types before a database transaction. Legacy structured fields are parsed as JSON rather than concatenated into commands. Imported scripts remain inert until the user runs the request or suite.
 
+Workspace restore limits file size, record count, and nesting. It validates IDs, ownership, and embedded fields before inserting copies in a transaction. Select only trusted backup files and review saved scripts, URLs, and authentication before sending. Postman import skips external scripts and reports unsupported content.
+
 ### Credential disclosure
 
-Literal credentials can appear in SQLite, history snapshots, collection exports, environment files, generated cURL or source snippets, documentation, and Git commits. 900API does not encrypt these fields or act as a secret manager.
+Literal credentials can appear in SQLite, WebView draft storage, workspace backups, history snapshots, collection exports, environment files, generated cURL or source snippets, documentation, and Git commits. 900API does not encrypt these fields or act as a secret manager.
 
 Documentation directs users to use variable references, keep private environment files outside Git, and review every export. The repository privacy gate protects project source, not a user's exported collection.
 
 ### Optional-state corruption
 
 Interrupted writes could damage Git settings, plugin metadata, or workspace plans. These files use a recoverable temporary-file flow. Malformed state is preserved as a timestamped corrupt backup and defaults are loaded. SQLite uses WAL mode and transactions for collection replacement.
+
+Draft recovery reads only recognized editor fields and skips invalid tabs with a warning. A full or unavailable WebView store can prevent recovery of recent edits. A workspace backup excludes unsaved drafts. Export syncs a temporary sibling before renaming it and refuses to replace an unrelated file.
 
 ### Mock server exposure
 

@@ -1,9 +1,74 @@
 <script lang="ts">
   import { invoke } from '../../lib/tauri'
+  import { open, save } from '@tauri-apps/plugin-dialog'
   import { Settings, Info, Zap, Database, Code, Globe } from '@lucide/svelte'
   import { t, locale, locales, type Locale } from '../../lib/i18n'
 
+  type BackupCounts = { collections: number; requests: number; examples: number; environments: number }
+
   let appVersion = $state('0.3.0')
+  let busy = $state(false)
+  let restorePath = $state<string | null>(null)
+  let message = $state('')
+  let error = $state('')
+
+  function describeCounts(counts: BackupCounts) {
+    const count = (value: number, label: string) => `${value} ${label}${value === 1 ? '' : 's'}`
+    return [
+      count(counts.collections, 'collection'),
+      count(counts.requests, 'request'),
+      count(counts.examples, 'saved example'),
+      count(counts.environments, 'environment'),
+    ].join(', ')
+  }
+
+  async function exportBackup() {
+    busy = true
+    error = ''
+    message = ''
+    try {
+      const path = await save({ defaultPath: '900api-backup.json', filters: [{ name: 'JSON backup', extensions: ['json'] }] })
+      if (!path) return
+      const counts = await invoke<BackupCounts>('export_workspace_backup', { path })
+      message = `Saved ${describeCounts(counts)}.`
+    } catch (e) {
+      error = `Could not save backup: ${String(e)}`
+    } finally {
+      busy = false
+    }
+  }
+
+  async function chooseBackup() {
+    busy = true
+    error = ''
+    message = ''
+    try {
+      const path = await open({ multiple: false, filters: [{ name: 'JSON backup', extensions: ['json'] }] })
+      if (typeof path === 'string') restorePath = path
+    } catch (e) {
+      error = `Could not choose backup: ${String(e)}`
+    } finally {
+      busy = false
+    }
+  }
+
+  async function restoreBackup() {
+    if (!restorePath) return
+    busy = true
+    error = ''
+    message = ''
+    try {
+      const counts = await invoke<BackupCounts>('restore_workspace_backup', { path: restorePath })
+      restorePath = null
+      window.dispatchEvent(new CustomEvent('900api:collections-changed'))
+      window.dispatchEvent(new CustomEvent('900api:environments-changed'))
+      message = `Restored copies of ${describeCounts(counts)}.`
+    } catch (e) {
+      error = `Could not restore backup: ${String(e)}`
+    } finally {
+      busy = false
+    }
+  }
 
   async function loadVersion() {
     try {
@@ -23,6 +88,32 @@
   </h2>
 
   <div class="space-y-6">
+    <!-- Backup and restore -->
+    <section class="rounded-lg border border-border bg-surface p-4" aria-labelledby="backup-heading">
+      <h3 id="backup-heading" class="mb-2 flex items-center gap-2 text-sm font-medium">
+        <Database class="h-4 w-4 text-text-muted" />
+        Backup and restore
+      </h3>
+      <p class="text-sm text-text-muted">Save collections, folders, requests, scripts, request settings, examples, and environments together. History, unsaved drafts, and app preferences stay on this device.</p>
+      <p class="mt-2 text-sm"><strong>Keep backups private.</strong> Credentials and other values are stored in plain text. Choose a file in your home folder.</p>
+      <div class="mt-3 flex flex-wrap gap-2">
+        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={exportBackup} disabled={busy || !!restorePath}>Save backup</button>
+        <button class="rounded-md border border-border bg-bg px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={chooseBackup} disabled={busy || !!restorePath}>Choose backup to restore</button>
+      </div>
+      {#if restorePath}
+        <div class="mt-3 rounded-md border border-border bg-bg p-3" role="group" aria-labelledby="restore-heading" aria-describedby="restore-description">
+          <h4 id="restore-heading" class="text-sm font-medium">Confirm restore</h4>
+          <p id="restore-description" class="mt-1 text-sm text-text-muted">Restore copies to this workspace? Existing collections and environments will stay unchanged.</p>
+          <p class="mt-1 break-all text-xs text-text-muted">{restorePath}</p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button class="rounded-md bg-accent px-3 py-2 text-sm text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={restoreBackup} disabled={busy}>Restore copies</button>
+            <button class="rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50" onclick={() => (restorePath = null)} disabled={busy}>Cancel restore</button>
+          </div>
+        </div>
+      {/if}
+      {#if message}<p class="mt-3 text-sm" role="status">{message}</p>{/if}
+      {#if error}<p class="mt-3 break-words text-sm text-error" role="alert">{error}</p>{/if}
+    </section>
     <!-- Language -->
     <div class="rounded-lg border border-border bg-surface p-4">
       <h3 class="mb-3 flex items-center gap-2 text-sm font-medium">
@@ -58,7 +149,7 @@
         </div>
         <div class="flex justify-between">
           <span class="text-text-muted">Engine</span>
-          <span class="font-mono">Rust + Boa JS</span>
+          <span class="font-mono">Rust + QuickJS</span>
         </div>
       </div>
     </div>

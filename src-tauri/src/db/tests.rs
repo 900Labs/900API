@@ -229,6 +229,32 @@ fn test_request_settings_persist() {
 }
 
 #[test]
+fn test_update_missing_request_is_not_found() {
+    let db = temp_db("missing_request");
+    let error = db
+        .update_request_with_settings(
+            "deleted-request",
+            "Unsaved edits",
+            "POST",
+            "https://example.com",
+            "[]",
+            "[]",
+            "none",
+            "",
+            "none",
+            "{}",
+            "",
+            "",
+            "{}",
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::db::DbError::NotFound(ref item) if item == "Request deleted-request"
+    ));
+}
+
+#[test]
 fn test_update_request() {
     let db = temp_db("update_req");
     let col = db.create_collection("Test", None).unwrap();
@@ -547,4 +573,49 @@ fn test_portable_reimport_cannot_create_parent_cycle() {
 
     db.delete_collection(&root.id).unwrap();
     assert!(db.list_collections().unwrap().is_empty());
+}
+
+#[test]
+fn postman_environment_and_requests_are_atomic_and_auth_is_persisted() {
+    let db = temp_db("postman-atomic");
+    let request = crate::import::ImportedRequest {
+        name: "request".into(),
+        method: "GET".into(),
+        url: "{{host}}".into(),
+        headers: "[]".into(),
+        params: "[]".into(),
+        body_type: "none".into(),
+        body: "".into(),
+        auth_type: "bearer".into(),
+        auth_config: r#"{"auth_type":"bearer","token":"{{token}}"}"#.into(),
+    };
+    db.conn.execute_batch("CREATE TRIGGER reject_environment BEFORE INSERT ON environments BEGIN SELECT RAISE(FAIL, 'reject'); END;").unwrap();
+    assert!(db
+        .import_requests_with_environment(
+            "import",
+            None,
+            std::slice::from_ref(&request),
+            Some("[]")
+        )
+        .is_err());
+    assert!(db.list_collections().unwrap().is_empty());
+    db.conn
+        .execute_batch("DROP TRIGGER reject_environment;")
+        .unwrap();
+    let existing = db.create_environment("import (Postman)").unwrap();
+    let (collection, environment) = db
+        .import_requests_with_environment(
+            "import",
+            None,
+            &[request],
+            Some(r#"[{"key":"host","value":"example","enabled":true}]"#),
+        )
+        .unwrap();
+    let env = environment.unwrap();
+    assert_ne!(env.id, existing.id);
+    assert_eq!(env.name, "import (Postman 2)");
+    let stored = db.list_requests(&collection.id).unwrap();
+    assert_eq!(stored[0].auth_type, "bearer");
+    assert!(stored[0].auth_config.contains("{{token}}"));
+    assert_eq!(db.list_environments().unwrap().len(), 2);
 }

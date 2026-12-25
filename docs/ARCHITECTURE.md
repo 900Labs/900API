@@ -55,6 +55,16 @@ Request history is capped at 500 entries. WebSocket messages and SSE events show
 
 Optional JSON state includes Git Sync configuration, plugin manifest metadata, and local workspace plans. Writes use a temporary file and recoverable previous file. Malformed JSON is moved to a timestamped `.corrupt-*` backup and defaults are loaded.
 
+### REST recovery
+
+The REST workbench stays mounted while other tools are visible. `src/lib/restDraftStorage.ts` selects editable request fields for the versioned WebView record `900api.rest-drafts`. It restores valid tabs and reports skipped records or failed writes. Response bodies, pending sends, and resolved environment values are excluded. The environment selector persists the ID separately in `900api-active-environment`. A deleted selection resolves to no environment.
+
+### Workspace backups and migration
+
+`src-tauri/src/backup.rs` writes a bounded SQLite snapshot to a temporary file beside the chosen destination, syncs it, and renames it into place. `src-tauri/src/db/backup.rs` checks the version, record relationships, nesting, and embedded data. Restore inserts parent collections first and remaps request and example references to fresh IDs. A failed insert rolls back the entire restore.
+
+Postman imports create a collection and optional environment together. The importer resolves inherited authentication while walking folders and returns a summary of omissions. No import or recovery flow automatically runs a request or script.
+
 ## Portable Collection Format
 
 Desktop export, Git Sync, and CLI use `900api.collection/v1` from `api900-core`. The format keeps these fields as structured JSON:

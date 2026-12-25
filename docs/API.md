@@ -399,17 +399,32 @@ Use `test(name, condition)` with a boolean or synchronous callback. A failed ass
 - `api900.response.body`  -  response body (string)
 - `api900.response.headers`  -  response headers (JSON string)
 
-### `import_postman`
-Imports a Postman v2.1 collection JSON file, creating a new collection with all requests.
+### `export_workspace_backup` and `restore_workspace_backup`
+
+Both commands accept an absolute file path under the user's home directory. The parent must exist and the file cannot be a symbolic link. Invoke restore only after the user confirms the selected file.
 
 ```typescript
-const collection = await invoke<Collection>('import_postman', { path: '/path/to/postman-collection.json' })
+type BackupCounts = { collections: number; requests: number; examples: number; environments: number }
+const saved = await invoke<BackupCounts>('export_workspace_backup', { path })
+const restored = await invoke<BackupCounts>('restore_workspace_backup', { path })
 ```
 
-**Parameters:**
-- `path: string`  -  path to the Postman collection JSON file
+The version 1 JSON document has `format: "900api-workspace-backup"` and four record arrays named like the counts. Collections include folders. Export can replace a valid backup but refuses an unrelated existing file. Restore validates the file and inserts copies with fresh IDs in one transaction. Colliding root and environment names get a numbered suffix after the first `(restored)` copy. Limits are 64 MiB, 100,000 records in total, and 128 collection levels. Files contain plaintext values, including credentials.
 
-**Returns:** `Collection` with all imported requests
+### `import_postman`
+
+Import a Postman v2.1 collection JSON file from an absolute path under the user's home directory. The result extends the top-level collection fields.
+
+```typescript
+type PostmanImportResult = Collection & {
+  request_count: number
+  environment: { id: string; name: string } | null
+  warnings: string[]
+}
+const result = await invoke<PostmanImportResult>('import_postman', { path })
+```
+
+Collection variables, including disabled ones, create a separate environment in the same transaction. The caller chooses whether to activate it. Basic, Bearer, and API key authentication inherit from the nearest folder or collection unless overridden. Explicit `noauth` clears inheritance. Raw URLs and text form fields are supported. The summary identifies flattened folders and omitted content, including unsupported methods, file parts, scripts, examples, and unsupported authentication.
 
 ### `import_openapi`
 Imports an OpenAPI 3.x or Swagger 2.0 document, creating a new collection with all operations as requests.
@@ -845,27 +860,6 @@ Unshares a collection from a workspace.
 ```typescript
 await invoke('team_unshare_collection', { workspaceId: 'ws-1', collectionId: 'col-1' })
 ```
-
-### `import_postman`
-Imports a Postman collection from a JSON file.
-
-```typescript
-const collection = await invoke<Collection>('import_postman', { path: '/path/to/postman.json' })
-```
-
-**Parameters:**
-- `path: string`  -  path to the Postman collection JSON file
-
-**Returns:** `Collection`
-
-### `import_openapi`
-Imports an OpenAPI 3.x or Swagger 2.0 JSON/YAML file.
-
-```typescript
-const collection = await invoke<Collection>('import_openapi', { path: '/path/to/openapi.yaml' })
-```
-
-**Returns:** `Collection`
 
 ## Types
 
