@@ -250,6 +250,15 @@ pub struct HistoryEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestSummary {
+    pub id: String,
+    pub collection_id: String,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedRequest {
     pub id: String,
     pub collection_id: String,

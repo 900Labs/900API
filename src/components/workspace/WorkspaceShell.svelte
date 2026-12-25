@@ -1,6 +1,5 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { invoke } from '../../lib/tauri'
   import { t } from '../../lib/i18n'
   import { Clock, FolderTree, PanelLeftClose, PanelLeftOpen, Plus, SlidersHorizontal } from '@lucide/svelte'
   import CollectionTree from '../collections/CollectionTree.svelte'
@@ -14,17 +13,6 @@
   let railTab = $state<RailTab>('collections')
   let railOpen = $state(true)
   let emptyCollections = $state(false)
-
-  async function checkCollections() {
-    try { emptyCollections = (await invoke<unknown[]>('list_collections')).length === 0 }
-    catch { emptyCollections = false }
-  }
-
-  $effect(() => {
-    checkCollections()
-    window.addEventListener('900api:collections-changed', checkCollections)
-    return () => window.removeEventListener('900api:collections-changed', checkCollections)
-  })
 
   async function importCollection() {
     railOpen = true
@@ -88,7 +76,7 @@
       </div>
 
       <div class="min-h-0 flex-1">
-        <div class={railTab === 'collections' ? 'h-full' : 'hidden'}><CollectionTree embedded /></div>
+        <div class={railTab === 'collections' ? 'h-full' : 'hidden'}><CollectionTree embedded onCollectionState={(empty) => (emptyCollections = empty)} /></div>
         {#if railTab === 'history'}
           <HistoryPanel />
         {:else if railTab === 'variables'}

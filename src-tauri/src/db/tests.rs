@@ -619,3 +619,97 @@ fn postman_environment_and_requests_are_atomic_and_auth_is_persisted() {
     assert!(stored[0].auth_config.contains("{{token}}"));
     assert_eq!(db.list_environments().unwrap().len(), 2);
 }
+
+#[test]
+fn test_request_summary_and_saved_request_reads() {
+    let db = temp_db("summary_reads");
+    let a = db.create_collection("A", None).unwrap();
+    let b = db.create_collection("B", None).unwrap();
+    let first = db
+        .create_request(
+            &a.id,
+            "First",
+            "POST",
+            "https://example.test/a",
+            "secret-header",
+            "params",
+            "json",
+            "secret-body",
+            "bearer",
+            "secret-auth",
+            "pre",
+            "test",
+        )
+        .unwrap();
+    let second = db
+        .create_request(
+            &b.id,
+            "Second",
+            "GET",
+            "https://example.test/b",
+            "[]",
+            "[]",
+            "none",
+            "",
+            "none",
+            "{}",
+            "",
+            "",
+        )
+        .unwrap();
+    let summaries = db.list_request_summaries().unwrap();
+    assert_eq!(summaries.len(), 2);
+    let summary = summaries.iter().find(|r| r.id == first.id).unwrap();
+    assert_eq!(
+        (
+            &summary.collection_id,
+            &summary.name,
+            &summary.method,
+            &summary.url
+        ),
+        (&a.id, &first.name, &first.method, &first.url)
+    );
+    let json = serde_json::to_value(summary).unwrap();
+    assert_eq!(json.as_object().unwrap().len(), 5);
+    assert!(json.get("body").is_none());
+    assert!(json.get("auth_config").is_none());
+    let loaded = db.get_saved_request(&first.id).unwrap();
+    assert_eq!(
+        serde_json::to_value(&loaded).unwrap(),
+        serde_json::to_value(&first).unwrap()
+    );
+    db.update_request_with_settings(
+        &first.id,
+        "Changed",
+        "PUT",
+        "https://example.test/new",
+        "new-header",
+        "[]",
+        "text",
+        "new-body",
+        "basic",
+        "new-auth",
+        "",
+        "",
+        "{}",
+    )
+    .unwrap();
+    assert_eq!(db.get_saved_request(&first.id).unwrap().body, "new-body");
+    assert_eq!(
+        db.list_request_summaries()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == first.id)
+            .unwrap()
+            .name,
+        "Changed"
+    );
+    db.delete_request(&first.id).unwrap();
+    assert!(matches!(
+        db.get_saved_request(&first.id),
+        Err(crate::db::DbError::NotFound(_))
+    ));
+    let remaining = db.list_request_summaries().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, second.id);
+}

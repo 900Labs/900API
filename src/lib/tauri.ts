@@ -15,6 +15,7 @@ const browserPreviewFallbacks: Record<string, unknown> = {
   list_environments: [],
   list_history: [],
   list_requests: [],
+  list_request_summaries: [],
   generate_all_docs: [],
   plugin_list: [],
   sync_get_config: null,

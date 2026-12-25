@@ -339,6 +339,21 @@ pub fn clear_history(state: tauri::State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn list_request_summaries(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<crate::models::RequestSummary>, String> {
+    with_db(&state, |db| db.list_request_summaries())
+}
+
+#[tauri::command]
+pub fn get_saved_request(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<SavedRequest, String> {
+    with_db(&state, |db| db.get_saved_request(&id))
+}
+
+#[tauri::command]
 pub fn list_requests(
     state: tauri::State<'_, AppState>,
     collection_id: String,

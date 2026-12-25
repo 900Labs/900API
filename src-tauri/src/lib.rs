@@ -104,6 +104,8 @@ pub fn run() {
             commands::list_history,
             commands::clear_history,
             commands::list_requests,
+            commands::list_request_summaries,
+            commands::get_saved_request,
             commands::create_request,
             commands::update_request,
             commands::delete_request,

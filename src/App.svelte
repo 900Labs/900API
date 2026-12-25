@@ -18,6 +18,7 @@
   import TeamWorkflows from './components/requests/TeamWorkflows.svelte'
   import { activeEnvironmentStore, loadRequestStore } from './lib/stores'
   import { invoke } from './lib/tauri'
+  import { latestRefresh } from './lib/latest'
 
   type ViewName = 'requests' | 'graphql' | 'websocket' | 'sse' | 'grpc' | 'mock' | 'sync' | 'collections' | 'environments' | 'tests' | 'docs' | 'plugins' | 'team' | 'settings'
 
@@ -46,6 +47,8 @@
     test_script: string
   }
 
+  type RequestSummary = Pick<SavedRequest, 'id' | 'collection_id' | 'name' | 'method' | 'url'>
+
   type Environment = {
     id: string
     name: string
@@ -67,7 +70,9 @@
   let appVersion = $state('0.3.0')
   let showCommandPalette = $state(false)
   let collections = $state<Collection[]>([])
-  let savedRequests = $state<SavedRequest[]>([])
+  let savedRequests = $state<RequestSummary[]>([])
+  const searchRefresh = latestRefresh()
+  let requestOpenError = $state<string | null>(null)
   let environments = $state<Environment[]>([])
   let historyEntries = $state<HistoryEntry[]>([])
   let searchIndexError = $state<string | null>(null)
@@ -106,9 +111,11 @@
     }
   }
 
+  let collectionsById = $derived(new Map(collections.map((collection) => [collection.id, collection])))
+
   function collectionPath(collectionId: string | null | undefined): string {
     if (!collectionId) return 'No collection'
-    const byId = new Map(collections.map((collection) => [collection.id, collection]))
+    const byId = collectionsById
     const parts: string[] = []
     let current = byId.get(collectionId)
     const seen = new Set<string>()
@@ -120,7 +127,16 @@
     return parts.join(' / ') || 'Collection'
   }
 
-  function openSavedRequest(request: SavedRequest) {
+  async function openSavedRequest(id: string) {
+    let request: SavedRequest
+    requestOpenError = null
+    try {
+      request = await invoke<SavedRequest>('get_saved_request', { id })
+      if (!request) throw new Error('Saved request no longer exists')
+    } catch (e) {
+      requestOpenError = `Could not open saved request: ${String(e)}`
+      return
+    }
     activeView = 'requests'
     setTimeout(() => {
       loadRequestStore.set({
@@ -162,29 +178,38 @@
   }
 
   async function loadSearchIndex() {
+    const generation = searchRefresh.begin()
     searchIndexError = null
     try {
-      const [loadedCollections, loadedEnvironments, loadedHistory] = await Promise.all([
+      const [loadedCollections, loadedEnvironments, loadedHistory, loadedRequests] = await Promise.all([
         invoke<Collection[]>('list_collections'),
         invoke<Environment[]>('list_environments'),
         invoke<HistoryEntry[]>('list_history', { limit: 100 }),
+        invoke<RequestSummary[]>('list_request_summaries'),
       ])
+      if (!searchRefresh.isCurrent(generation)) return
       collections = loadedCollections
       environments = loadedEnvironments
       historyEntries = loadedHistory
-      const requestGroups = await Promise.all(
-        loadedCollections.map(async (collection) => {
-          try {
-            return await invoke<SavedRequest[]>('list_requests', { collectionId: collection.id })
-          } catch {
-            return []
-          }
-        }),
-      )
-      savedRequests = requestGroups.flat()
+      savedRequests = loadedRequests
     } catch (e) {
-      searchIndexError = String(e)
+      if (searchRefresh.isCurrent(generation)) {
+        savedRequests = []
+        collections = []
+        environments = []
+        historyEntries = []
+        searchIndexError = String(e)
+      }
     }
+  }
+
+  function searchDataChanged() {
+    searchRefresh.invalidate()
+    savedRequests = []
+    collections = []
+    environments = []
+    historyEntries = []
+    if (showCommandPalette) void loadSearchIndex()
   }
 
   let baseCommandActions = $derived<CommandAction[]>([
@@ -216,7 +241,7 @@
       group: 'Requests',
       label: `${request.method} ${request.name}`,
       detail: `${collectionPath(request.collection_id)} · ${request.url}`,
-      run: () => openSavedRequest(request),
+      run: () => { void openSavedRequest(request.id) },
     })),
     ...historyEntries.map((entry) => ({
       id: `history-${entry.id}`,
@@ -277,7 +302,6 @@
 
   $effect(() => {
     checkBackend()
-    loadSearchIndex()
   })
 
   $effect(() => {
@@ -317,16 +341,16 @@
 
     window.addEventListener('keydown', handleKeydown)
     window.addEventListener('900api:new-request', openCollectionRequest)
-    window.addEventListener('900api:collections-changed', loadSearchIndex)
-    window.addEventListener('900api:history-changed', loadSearchIndex)
-    window.addEventListener('900api:environments-changed', loadSearchIndex)
+    window.addEventListener('900api:collections-changed', searchDataChanged)
+    window.addEventListener('900api:history-changed', searchDataChanged)
+    window.addEventListener('900api:environments-changed', searchDataChanged)
     return () => {
       unsubscribe()
       window.removeEventListener('keydown', handleKeydown)
       window.removeEventListener('900api:new-request', openCollectionRequest)
-      window.removeEventListener('900api:collections-changed', loadSearchIndex)
-      window.removeEventListener('900api:history-changed', loadSearchIndex)
-      window.removeEventListener('900api:environments-changed', loadSearchIndex)
+      window.removeEventListener('900api:collections-changed', searchDataChanged)
+      window.removeEventListener('900api:history-changed', searchDataChanged)
+      window.removeEventListener('900api:environments-changed', searchDataChanged)
     }
   })
 </script>
@@ -335,6 +359,9 @@
   <Sidebar bind:activeView />
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     <AppMenuBar groups={menuGroups} onOpenPalette={() => (showCommandPalette = true)} />
+    {#if requestOpenError}
+      <div role="alert" class="border-b border-border bg-error/10 px-3 py-2 text-sm text-error">{requestOpenError} <button class="underline" onclick={() => (requestOpenError = null)}>Dismiss</button></div>
+    {/if}
     <div class={activeView === 'requests' ? 'min-h-0 flex-1' : 'hidden'}>
       <WorkspaceShell />
     </div>
