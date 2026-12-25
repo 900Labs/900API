@@ -109,12 +109,22 @@ try {
     foreach ($phase in @('first','restart')) {
         RequireOffline
         $port = if ($phase -eq 'first') { 9311 } else { 9312 }
-        $app = Start-Process $exe.FullName -PassThru -Environment @{
-            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port"
-        }
+        $start = [Diagnostics.ProcessStartInfo]::new($exe.FullName)
+        $start.UseShellExecute = $false
+        $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--force-renderer-accessibility --remote-debugging-port=$port"
+        $app = [Diagnostics.Process]::Start($start)
         try {
             Write-Host "$phase native PID $($app.Id)"
-            node scripts/verify-webview.cjs $phase $port
+            Start-Sleep 8
+            $wv = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'")
+            $portConfigured = @($wv | Where-Object { $_.CommandLine -match "--remote-debugging-port=$port" }).Count
+            Write-Host "Runtime processes $($wv.Count), debugging port configured on $portConfigured"
+            if ($portConfigured -and (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) {
+                node scripts/verify-webview.cjs $phase $port
+            } else {
+                Write-Host 'Testing through native Windows UI Automation'
+                powershell.exe -NoProfile -NonInteractive -STA -File scripts/verify-windows-ui.ps1 -TargetPid $app.Id -Phase $phase
+            }
             if ($LASTEXITCODE -ne 0) {
                 $app.Refresh()
                 Write-Host "Exited=$($app.HasExited) ExitCode=$($app.ExitCode) Window=$($app.MainWindowHandle) DB=$(Test-Path $dbPath)"

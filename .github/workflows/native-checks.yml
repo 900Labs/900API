@@ -6,6 +6,7 @@ on:
       - .github/workflows/native-checks.yml
       - scripts/verify-windows-offline.ps1
       - scripts/verify-webview.cjs
+      - scripts/verify-windows-ui.ps1
 permissions:
   actions: read
   contents: read
