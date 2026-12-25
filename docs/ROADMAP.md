@@ -17,7 +17,7 @@ This roadmap describes product direction, not a delivery promise. New work must 
 - Plugin manifest metadata and local workspace planning records
 - Canonical, version-checked release packages for macOS arm64 and Intel, Linux, and Windows before checksum publication
 
-## In the current source build
+## Changes in 0.4.0
 
 - REST cancellation, delayed responses isolated by tab, draft recovery, and a localized welcome screen
 - Postman collection variables, inherited authentication, and import warnings

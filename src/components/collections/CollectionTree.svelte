@@ -381,6 +381,7 @@
     importSummary = null
     try {
       const path = await open({
+        title: 'Import collection from your home folder',
         filters: [{ name: 'API collections', extensions: ['json', 'yaml', 'yml'] }],
         multiple: false,
       })

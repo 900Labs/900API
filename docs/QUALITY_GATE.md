@@ -32,6 +32,18 @@ cargo audit
 
 High and critical npm findings block release. Rust advisories and unmaintained transitive dependencies must be reviewed against actual reachability and documented before a release decision. An allowlist must be specific and kept in version control.
 
+### 0.4.0 dependency review
+
+The candidate locks `serde_json` at 1.0.157 and replaces the yanked `pin-project-lite` 0.2.17 with 0.2.19. The remaining Rust warnings are listed below. No advisory is suppressed.
+
+| Dependency | Use and follow-up |
+| --- | --- |
+| `chrono` | Direct dependency for timestamps, including request signing. Plan a maintained replacement and retain the signing fixtures. |
+| `proc-macro-error`, `proc-macro-error2` | Unmaintained macro diagnostics. The former comes through Linux GLib macros. The latter is locked through `defmt-macros` and absent from the default desktop dependency trees checked. |
+| `unic-char-property`, `unic-char-range`, `unic-common`, `unic-ucd-ident`, `unic-ucd-version` | Unmaintained Unicode tables reached through Tauri’s `urlpattern` dependency. Review with the Tauri runtime update. |
+| `glib` 0.18.5 | Linux GTK uses this version. No direct use of the [affected iterator](https://rustsec.org/advisories/RUSTSEC-2024-0429.html) was found in 900API. Indirect use remains possible. Retest on Linux when the GTK bindings support the fix. |
+| `tao` 0.35.3 | Linux window setup can fail when an [X11 display is unavailable](https://rustsec.org/advisories/RUSTSEC-2026-0717.html). Upgrading to a fixed version requires a Tauri runtime update. Verify X11 and Wayland startup as part of that update. |
+
 ## Native Build
 
 CI checks the portable code paths. A release also requires a native Tauri bundle smoke test on at least one available platform before tagging. The tag workflow then builds all supported release targets.
@@ -69,7 +81,7 @@ Use an isolated app profile and synthetic values.
 
 1. Edit two REST tabs. Switch to GraphQL and back, quit fully and reopen. Check both edits, active tab, and environment. Verify no automatic send or response replay.
 2. Close an edited tab. Try Escape, **Keep editing**, then **Discard changes**. Restart and confirm only the discarded tab is gone. Delete a saved request while editing it and verify that saving preserves the changes for a new copy.
-3. Import a Postman collection with variables, inherited authentication, a request with `noauth`, and a file field that needs local selection. Review warnings, select **Use environment**, and check the request configuration. Delete that environment and verify **No environment** after restart.
+3. Hide the sidebar on History, switch to GraphQL and choose **File → Import collection**. Check for one chooser and a visible Collections pane. Repeat from the command palette with Vars selected. Import a Postman collection with variables, inherited authentication, a request with `noauth`, and a file field that needs local selection. Review warnings, select **Use environment**, and check the request configuration. Delete that environment and verify **No environment** after restart.
 4. Save a workspace backup containing nested folders, a request, a saved example, and an environment. Cancel a restore, then restore twice. Verify distinct copies, intact originals, and unchanged history. Try a malformed file and confirm nothing was added.
 
 ## Collection, session and upload checks

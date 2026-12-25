@@ -9,7 +9,7 @@ Returns the application version string.
 
 ```typescript
 const version = await invoke<string>('get_app_version')
-// "0.3.0"
+// "0.4.0"
 ```
 
 ### `send_request`
@@ -718,7 +718,7 @@ const result = await invoke<TestRunResult>('run_test_suites', {
 })
 ```
 
-The desktop Test Runner can import saved requests from a collection as suites, including the saved pre-request and test scripts. Manually created and imported suites are persisted in the local WebView storage for the desktop user profile.
+The desktop Test Runner can import saved requests from a collection as suites, including the saved pre-request and test scripts. Regular mode saves manually created and imported suites to local WebView storage. In shared-computer mode those saved suites are hidden and edits are temporary.
 
 ### `generate_collection_docs`
 Generates API documentation from a saved collection.

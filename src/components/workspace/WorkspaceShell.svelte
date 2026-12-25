@@ -14,12 +14,27 @@
   let railOpen = $state(true)
   let emptyCollections = $state(false)
 
-  async function importCollection() {
+  async function collectionAction(action: 'import-collection' | 'new-collection') {
     railOpen = true
     railTab = 'collections'
     await tick()
-    dispatch('import-collection')
+    dispatch(action)
   }
+
+  function importCollection() {
+    void collectionAction('import-collection')
+  }
+
+  $effect(() => {
+    const importHandler = () => { void collectionAction('import-collection') }
+    const newHandler = () => { void collectionAction('new-collection') }
+    window.addEventListener('900api:workspace-import-collection', importHandler)
+    window.addEventListener('900api:workspace-new-collection', newHandler)
+    return () => {
+      window.removeEventListener('900api:workspace-import-collection', importHandler)
+      window.removeEventListener('900api:workspace-new-collection', newHandler)
+    }
+  })
 
   function dispatch(name: string) {
     window.dispatchEvent(new CustomEvent(`900api:${name}`))

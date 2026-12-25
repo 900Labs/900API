@@ -38,6 +38,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+
       - uses: dtolnay/rust-toolchain@889fac408b4da0905346410f253f0c55fbcb6613 # 1.97.0
         with:
           components: rustfmt, clippy
@@ -193,6 +196,13 @@ jobs:
           npm run tauri -- bundle --bundles nsis --config src-tauri/tauri.offline.conf.json --ci
           test -s "$generated" || { echo "Missing or empty offline installer: $generated" >&2; exit 1; }
           test "$(sha256sum "$normal")" = "$normal_hash" || { echo "Standard installer was overwritten" >&2; exit 1; }
+          if cmp -s "$normal" "$generated"; then
+            echo "Offline installer is identical to standard installer" >&2
+            exit 1
+          else
+            cmp_status=$?
+            test "$cmp_status" -eq 1 || exit "$cmp_status"
+          fi
           cp -n "$generated" "$offline"
           test -s "$offline"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

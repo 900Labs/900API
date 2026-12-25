@@ -17,7 +17,9 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 
 ## What You Can Do
 
-- Send REST requests with query parameters, headers, authentication, JSON, raw text, text-only multipart fields, and URL-encoded forms
+This guide covers the **0.4.0 release candidate**. Check the version on [GitHub Releases](https://github.com/900Labs/900API/releases/latest) before downloading. The 0.3.0 installers lack the features listed under [What changes in 0.4.0](#what-changes-in-040).
+
+- Send REST requests with query parameters, headers, authentication, JSON, raw text, multipart fields and files, binary uploads, and URL-encoded forms
 - Organize requests in collections and nested folders
 - Switch between local environments with `{{variable}}` substitution
 - Save response examples and compare later responses
@@ -31,7 +33,11 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 - Export portable 900API JSON or OpenAPI 3.0.3 JSON
 - Keep portable collection files in a Git repository without a hosted sync account
 
-The current source build also supports desktop file uploads and shared-computer mode. See the [unreleased changes](CHANGELOG.md#unreleased) for features added since the last published build.
+### What changes in 0.4.0
+
+You can cancel a slow REST request, recover your work after a restart, or move saved work to another computer with a [workspace backup](#back-up-or-move-your-workspace). The desktop app adds [file uploads](#send-files-from-the-desktop) and [shared-computer mode](#use-a-shared-computer). See the [changelog](CHANGELOG.md) for all changes.
+
+**Upgrading from 0.3.0?** Save important requests before quitting the old app. Open the new version under the same operating-system account and check the selected environment before sending. Regular mode now keeps unsaved REST tabs on disk, including any credentials you typed. On a shared computer, turn on shared-computer mode before entering sensitive data.
 
 ## Install
 
@@ -41,7 +47,7 @@ When the release includes a Windows x64 `-offline-setup.exe`, choose it to insta
 
 Before publishing a new release, the workflow checks the expected packages and verifies the draft download against its generated checksums. Current-version macOS app archives may also be included. Installation and upgrade behavior use separate platform smoke tests.
 
-The first public CI builds are unsigned. Windows SmartScreen and macOS Gatekeeper may warn before opening them. macOS builds use an ad-hoc identity so downloaded test builds are not treated as damaged, but they are not Apple-notarized. See [Public Releases](docs/PUBLIC_RELEASE.md) for verification and platform notes.
+Release builds lack a verified publisher signature. Windows SmartScreen and macOS Gatekeeper may warn before opening them. macOS builds use an ad-hoc identity so downloaded test builds are not treated as damaged, but they are not Apple-notarized. See [Public Releases](docs/PUBLIC_RELEASE.md) for verification and platform notes.
 
 ### Build From Source
 
@@ -89,7 +95,7 @@ You can reopen the saved example and send it again in the desktop app. The comma
 
 While a request is running, choose **Cancel** to stop waiting and send again. You can switch tabs while a request runs and return to the original tab to see its result.
 
-The current source build keeps open REST tabs when you switch tools or restart. Reopening the app never sends a request. Closing a modified tab asks whether to keep editing or discard the changes. If someone deletes the saved request while you edit it, select **Save** again to choose a collection for your copy.
+Version 0.4.0 keeps open REST tabs when you switch tools or restart. Reopening the app never sends a request. Closing a modified tab asks whether to keep editing or discard the changes. If someone deletes the saved request while you edit it, select **Save** again to choose a collection for your copy.
 
 For low-bandwidth use, choose a small endpoint for the first test. 900API does not contact a 900 Labs service during this flow.
 
@@ -123,13 +129,13 @@ Collection files can contain credentials if you save literal authentication valu
 
 ### Import a Postman collection
 
-In the current source build, choose **Import collection** in the Collections pane and open a Postman v2.1 JSON file. 900API creates a collection and puts collection variables in a separate local environment. Choose **Use environment** to activate it. The previous selection stays active until you switch. If the selected environment is deleted, REST uses **No environment**.
+Choose **File → Import collection** and open a Postman v2.1 JSON file from your home folder. If the file is on a USB drive, copy it into your home folder first. 900API creates a collection and puts collection variables in a separate local environment. Choose **Use environment** to activate it. The previous selection stays active until you switch. If the selected environment is deleted, REST uses **No environment**.
 
 Check the summary before sending. Basic, Bearer, and API key authentication can come from the collection, a folder, or the request. The closest setting wins, including an explicit **No Auth**. Folders are flattened. Review warnings about unsupported authentication, scripts, examples, file fields, unsupported methods, or incomplete URLs and bodies.
 
 ### Back up or move your workspace
 
-1. Save any drafts you want to move. In the current source build, open **Settings → Backup and restore → Save backup**. Choose a JSON file in your home folder.
+1. Save any drafts you want to move. Open **Settings → Backup and restore → Save backup**. Choose a JSON file in your home folder.
 2. Keep the file private. It contains collections and folders, saved requests with their scripts and settings, saved examples, and all environments. Credentials and environment values are stored in plain text.
 3. To move to another computer, copy the file into that computer's home folder. In **Settings**, select **Choose backup to restore**, check the filename, then select **Restore copies**.
 4. Check the counts and select the intended environment before sending. Existing data stays in place. Restored top-level collections and environments with matching names get a `(restored)` suffix.

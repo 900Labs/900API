@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - Release candidate
+
 ### Added
 
 - Use shared-computer mode to keep new REST drafts, environment selections and test edits temporary, skip new REST and GraphQL history, and bypass the REST cookie jar.
@@ -25,10 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Show the Collections sidebar when importing or creating a collection from the File menu or command palette so warnings and the new environment are visible.
 - Preserve unsaved REST edits across tool switches and repeated opens of a saved request. Detect deleted requests on save and keep the draft editable.
 - Remember the selected environment across restarts. A missing selection falls back to **No environment**.
 - Preserve Postman collection variables and inherited Basic, Bearer, and API key authentication. Flag skipped or incomplete content.
 - Keep delayed REST responses, errors, and script results in the tab that started the request.
+
+### Security
+
+- Update the locked JSON parser to `serde_json 1.0.157` to address [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html), [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html).
 
 ## [0.3.0] - 2026-12-04
 

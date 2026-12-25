@@ -68,7 +68,7 @@
   }
 
   let activeView = $state<ViewName>('requests')
-  let appVersion = $state('0.3.0')
+  let appVersion = $state('0.4.0')
   let showCommandPalette = $state(false)
   let collections = $state<Collection[]>([])
   let savedRequests = $state<RequestSummary[]>([])
@@ -217,8 +217,8 @@
     { id: 'new-request', group: 'File', label: 'New REST request', shortcut: 'Ctrl N', run: () => openRestAndDispatch('new-request') },
     { id: 'save-request', group: 'File', label: 'Save active request', shortcut: 'Ctrl S', run: () => openRestAndDispatch('save-request') },
     { id: 'import-curl', group: 'File', label: 'Import cURL', run: () => openRestAndDispatch('import-curl') },
-    { id: 'import-collection', group: 'File', label: 'Import collection', run: () => openRestAndDispatch('import-collection') },
-    { id: 'new-collection', group: 'File', label: 'New collection', run: () => openRestAndDispatch('new-collection') },
+    { id: 'import-collection', group: 'File', label: 'Import collection', run: () => openRestAndDispatch('workspace-import-collection') },
+    { id: 'new-collection', group: 'File', label: 'New collection', run: () => openRestAndDispatch('workspace-new-collection') },
     { id: 'send-request', group: 'Request', label: 'Send active request', shortcut: 'Ctrl Enter', run: () => openRestAndDispatch('send-request') },
     { id: 'open-code-snippets', group: 'Request', label: 'Generate code snippet', run: () => openRestAndDispatch('open-code-snippets') },
     { id: 'duplicate-request-tab', group: 'Request', label: 'Duplicate request tab', run: () => openRestAndDispatch('duplicate-request-tab') },

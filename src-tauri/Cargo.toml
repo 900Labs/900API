@@ -1,6 +1,6 @@
 [package]
 name = "api900"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local-first API testing and documentation client"
 authors = ["900 Labs"]
 license = "MIT"

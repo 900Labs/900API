@@ -9,7 +9,7 @@
 3. Run `npm audit --audit-level=high`.
 4. Run `cargo audit` and review every warning.
 5. Build and open a native bundle, then run a fresh install and upgrade smoke test in an isolated profile.
-6. Confirm the intended version agrees across npm and its lockfile, all Rust packages and their lockfile entries, Tauri configuration, visible app fallbacks, and the changelog.
+6. Run `npm run check:release-version -- v0.4.0` for npm, Rust, both lockfiles and Tauri. Check the visible app fallbacks, update the README candidate notice and changelog release date, then rerun checks on the final commit.
 7. Review README, support, security, contribution, issue, and pull request text as it appears on GitHub.
 8. Confirm repository About text and topics match `docs/GITHUB_METADATA.md`.
 9. Confirm CI passes on the release commit.
@@ -27,6 +27,8 @@ Do not create the tag if any required check fails.
 ### Windows x64 Offline Setup
 
 On a connected machine, take the candidate `900API_<version>_x64-offline-setup.exe` and verify it against the release checksum. Transfer the verified installer to a disposable Windows x64 machine or VM without the WebView2 Runtime. Disconnect that machine from the network before starting setup. Install 900API, then use **Try offline** in REST, send the sample, save it in a collection, and restart and send it again. Record the Windows version, installer checksum, and results.
+
+The Windows build rejects identical standard and offline setup files before staging. Confirm the offline installation on the disconnected machine even after that check passes.
 
 The offline setup embeds the WebView2 Evergreen Standalone Installer. The smaller setup EXE and MSI use the standard WebView2 installation mode, which can download WebView2 when needed.
 
@@ -59,8 +61,8 @@ This validates the release artifact set and confirms that the expected package f
 Create the annotated tag only from the reviewed release commit:
 
 ```bash
-git tag -a v0.3.0 -m "900API 0.3.0"
-git push origin v0.3.0
+git tag -a v0.4.0 -m "900API 0.4.0"
+git push origin v0.4.0
 ```
 
 The control tower owns these commands and all GitHub settings changes.
