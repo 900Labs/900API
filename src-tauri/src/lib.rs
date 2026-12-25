@@ -23,6 +23,7 @@ use tauri::Manager;
 
 pub struct AppState {
     pub db: Mutex<Option<db::Database>>,
+    pub history_generation: std::sync::atomic::AtomicU64,
     pub rest_requests: commands::RestRequests,
     pub ws_manager: websocket::WsManager,
     pub sse_manager: sse::SseManager,
@@ -41,6 +42,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             db: Mutex::new(None),
+            history_generation: std::sync::atomic::AtomicU64::default(),
             rest_requests: commands::RestRequests::default(),
             ws_manager: websocket::create_ws_manager(),
             sse_manager: sse::create_sse_manager(),
@@ -103,6 +105,7 @@ pub fn run() {
             commands::update_environment,
             commands::list_history,
             commands::clear_history,
+            commands::reset_private_session,
             commands::list_requests,
             commands::list_request_summaries,
             commands::get_saved_request,

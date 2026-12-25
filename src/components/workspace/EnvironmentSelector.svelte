@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '../../lib/tauri'
+  import { ENVIRONMENT_SELECTION_KEY, isPrivateSession } from '../../lib/privacy'
   import { Plus, RefreshCw } from '@lucide/svelte'
   import { activeEnvironmentStore } from '../../lib/stores'
 
@@ -24,11 +25,12 @@
   let loading = $state(false)
   let error = $state<string | null>(null)
   let loadVersion = 0
-  const selectionKey = '900api-active-environment'
+  const selectionKey = ENVIRONMENT_SELECTION_KEY
 
   function readSelection() {
+    if (isPrivateSession()) return ''
     try {
-      return localStorage.getItem(selectionKey)
+      return localStorage.getItem(selectionKey) ?? ''
     } catch {
       return ''
     }
@@ -47,7 +49,7 @@
     const env = environments.find((item) => item.id === id)
     selectedId = env?.id ?? ''
     try {
-      localStorage.setItem(selectionKey, selectedId)
+      if (!isPrivateSession()) localStorage.setItem(selectionKey, selectedId)
     } catch {
       error = 'Your environment selection will last for this session only.'
     }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import { isPrivateSession } from '../../lib/privacy'
   import { SvelteMap } from 'svelte/reactivity'
   import { authTypes, bodyTypes, configTabs, createRestDraft, methods, REST_DRAFT_STORAGE_KEY, restDraftFields, restoreRestDrafts, serializeRestDrafts, type AuthType, type BodyType, type HttpMethod, type KeyValue, type RestDraft } from '../../lib/restDraftStorage'
   import Welcome from '../workspace/Welcome.svelte'
@@ -772,6 +773,8 @@
     attempts.set(tabId, attempt)
     // Capture every input before any asynchronous work can switch tabs or edit values.
     const config = buildCurrentRequestConfig()
+    const privateSession = isPrivateSession()
+    if (privateSession) config.settings.use_cookie_jar = false
     config.headers = cloneRows(config.headers)
     config.params = cloneRows(config.params)
     const environmentVariables = cloneRows(activeEnvVars)
@@ -790,6 +793,7 @@
         config,
         environmentVariables: environmentVariables.length > 0 ? environmentVariables : undefined,
         requestId: attempt.id,
+        privateSession,
       })
       window.dispatchEvent(new CustomEvent('900api:history-changed'))
       if (attempt.cancelled) return
@@ -1865,7 +1869,7 @@
   let storageWarning = $state<string | null>(null)
 
   try {
-    const restored = restoreRestDrafts(window.localStorage.getItem(REST_DRAFT_STORAGE_KEY))
+    const restored = restoreRestDrafts(isPrivateSession() ? null : window.localStorage.getItem(REST_DRAFT_STORAGE_KEY))
     if (restored.invalid) storageWarning = 'Some REST draft data could not be restored.'
     if (restored.session) {
       const { tabs, activeTabId } = restored.session
@@ -1890,6 +1894,7 @@
   let previousDraftSnapshot = serializeRequestTabs()
   $effect.pre(() => {
     const snapshot = serializeRequestTabs()
+    if (isPrivateSession()) return
     if (snapshot === previousDraftSnapshot) return
     previousDraftSnapshot = snapshot
     try {
@@ -2369,8 +2374,8 @@
                 <input type="checkbox" class="accent-accent" bind:checked={settingsVerifySsl} onchange={markDirty} />
               </label>
               <label class="flex items-center justify-between gap-4 rounded border border-border bg-bg px-3 py-2">
-                <span class="text-sm">Use local cookie jar</span>
-                <input type="checkbox" class="accent-accent" bind:checked={settingsUseCookieJar} onchange={markDirty} />
+                <span class="text-sm">Use local cookie jar {#if isPrivateSession()}<span class="text-text-muted">(bypassed in shared-computer mode)</span>{/if}</span>
+                <input type="checkbox" class="accent-accent" checked={settingsUseCookieJar && !isPrivateSession()} disabled={isPrivateSession()} onchange={(event) => { settingsUseCookieJar = event.currentTarget.checked; markDirty() }} />
               </label>
             </div>
           </div>

@@ -8,6 +8,8 @@ use crate::models::{
 };
 use crate::scripting::ScriptOutput;
 use crate::AppState;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 #[tauri::command]
 pub fn get_app_version() -> String {
@@ -68,6 +70,10 @@ impl RestRequests {
         ))
     }
 
+    fn cancel_all(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     fn cancel(&self, id: &str) -> bool {
         let entry = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         if let Some(entry) = entry {
@@ -105,6 +111,7 @@ pub fn prepare_rest_request(
     state: tauri::State<'_, AppState>,
     request_id: String,
 ) -> Result<(), String> {
+    let _guard = state.db.lock().unwrap_or_else(|e| e.into_inner());
     state.rest_requests.prepare(request_id)
 }
 
@@ -119,12 +126,23 @@ pub async fn send_request(
     config: RequestConfig,
     environment_variables: Option<Vec<EnvironmentVariable>>,
     request_id: Option<String>,
+    private_session: Option<bool>,
 ) -> Result<ResponseData, String> {
-    let claimed = request_id
-        .as_deref()
-        .map(|id| state.rest_requests.claim(id))
-        .transpose()?;
-    let request_snapshot = serde_json::to_string(&config).unwrap_or_else(|_| "{}".to_string());
+    let private = private_session.unwrap_or(false);
+    let (claimed, history_generation, cookies) = {
+        let _guard = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let claimed = request_id
+            .as_deref()
+            .map(|id| state.rest_requests.claim(id))
+            .transpose()?;
+        (
+            claimed,
+            history_generation(&state.history_generation, private),
+            (!private && config.settings.use_cookie_jar).then(http::cookie_session),
+        )
+    };
+    let request_snapshot = history_generation
+        .map(|_| serde_json::to_string(&config).unwrap_or_else(|_| "{}".to_string()));
 
     // Resolve environment variables if provided
     let resolved_config = if let Some(vars) = &environment_variables {
@@ -145,20 +163,23 @@ pub async fn send_request(
         config
     };
 
-    let method_str = resolved_config.method.to_string();
-    let url_str = resolved_config.url.clone();
+    let response = send_rest(&resolved_config, claimed, cookies.as_deref()).await?;
 
-    let response = send_rest(&resolved_config, claimed).await?;
-
-    // Log to history
-    if let Some(ref db) = *state.db.lock().unwrap_or_else(|e| e.into_inner()) {
-        let _ = db.add_history_with_snapshot(
-            &method_str,
-            &url_str,
-            response.status,
-            response.time_ms,
-            response.size_bytes,
-            &request_snapshot,
+    if let Some(snapshot) = request_snapshot {
+        record_history(
+            &state.db,
+            &state.history_generation,
+            history_generation,
+            |db| {
+                let _ = db.add_history_with_snapshot(
+                    &resolved_config.method.to_string(),
+                    &resolved_config.url,
+                    response.status,
+                    response.time_ms,
+                    response.size_bytes,
+                    &snapshot,
+                );
+            },
         );
     }
 
@@ -168,19 +189,20 @@ pub async fn send_request(
 async fn send_rest(
     resolved_config: &RequestConfig,
     claimed: Option<(RestClaim<'_>, tokio::sync::oneshot::Receiver<()>)>,
+    cookies: Option<&http::CookieSession>,
 ) -> Result<ResponseData, String> {
     if let Some((claim, mut canceled)) = claimed {
         let result = tokio::select! {
             biased;
             _ = &mut canceled => return Err("Request canceled".into()),
-            result = http::send_request(resolved_config) => result,
+            result = http::send_request_in_session(resolved_config, cookies) => result,
         };
         if !claim.finish() {
             return Err("Request canceled".into());
         }
         result.map_err(|e| e.to_string())
     } else {
-        http::send_request(resolved_config)
+        http::send_request_in_session(resolved_config, cookies)
             .await
             .map_err(|e| e.to_string())
     }
@@ -197,7 +219,10 @@ pub async fn send_graphql(
     headers: Vec<KeyValue>,
     auth: AuthConfig,
     environment_variables: Option<Vec<EnvironmentVariable>>,
+    private_session: Option<bool>,
 ) -> Result<ResponseData, String> {
+    let history_generation =
+        history_generation(&state.history_generation, private_session.unwrap_or(false));
     let env_vars = environment_variables.unwrap_or_default();
 
     let response = http::send_graphql(
@@ -212,18 +237,74 @@ pub async fn send_graphql(
     .await
     .map_err(|e| e.to_string())?;
 
-    // Log to history
-    if let Some(ref db) = *state.db.lock().unwrap_or_else(|e| e.into_inner()) {
-        let _ = db.add_history(
-            "POST",
-            &url,
-            response.status,
-            response.time_ms,
-            response.size_bytes,
-        );
-    }
+    record_history(
+        &state.db,
+        &state.history_generation,
+        history_generation,
+        |db| {
+            let _ = db.add_history(
+                "POST",
+                &url,
+                response.status,
+                response.time_ms,
+                response.size_bytes,
+            );
+        },
+    );
 
     Ok(response)
+}
+
+fn history_generation(current: &AtomicU64, private: bool) -> Option<u64> {
+    (!private).then(|| current.load(Ordering::Acquire))
+}
+
+fn record_history(
+    db: &Mutex<Option<Database>>,
+    current: &AtomicU64,
+    request_generation: Option<u64>,
+    write: impl FnOnce(&Database),
+) {
+    let Some(generation) = request_generation else {
+        return;
+    };
+    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    // Reset increments the generation while holding this same database lock.
+    if current.load(Ordering::Acquire) == generation {
+        if let Some(db) = guard.as_ref() {
+            write(db);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn reset_private_session(
+    state: tauri::State<'_, AppState>,
+    clear_history: bool,
+) -> Result<(), String> {
+    reset_session(
+        &state.db,
+        &state.history_generation,
+        &state.rest_requests,
+        clear_history,
+    )
+}
+
+fn reset_session(
+    db: &Mutex<Option<Database>>,
+    generation: &AtomicU64,
+    rest_requests: &RestRequests,
+    clear_history: bool,
+) -> Result<(), String> {
+    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    if clear_history {
+        let db = guard.as_ref().ok_or("Database not initialized")?;
+        db.clear_history().map_err(|error| error.to_string())?;
+    }
+    rest_requests.cancel_all();
+    http::reset_cookie_session();
+    generation.fetch_add(1, Ordering::Release);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1108,6 +1189,68 @@ mod rest_cancel_tests {
     use super::*;
 
     #[test]
+    fn private_session_skips_history_and_reset_fences_late_writes() {
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let db = Mutex::new(Some(db));
+        let generation = AtomicU64::default();
+        let requests = RestRequests::default();
+        let normal = history_generation(&generation, false);
+        let private = history_generation(&generation, true);
+        let rest = |db: &Database| {
+            db.add_history_with_snapshot(
+                "GET",
+                "https://example.test/normal",
+                200,
+                1,
+                2,
+                r#"{"url":"https://example.test/normal"}"#,
+            )
+            .unwrap();
+        };
+        let graphql = |db: &Database| {
+            db.add_history("POST", "https://example.test/graphql", 200, 1, 2)
+                .unwrap();
+        };
+        let history = || {
+            db.lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .list_history(100)
+                .unwrap()
+        };
+
+        record_history(&db, &generation, normal, rest);
+        record_history(&db, &generation, private, rest);
+        record_history(&db, &generation, private, graphql);
+        assert_eq!(history().len(), 1);
+        assert!(history()[0].request_snapshot.contains("/normal"));
+
+        requests.prepare("queued".into()).unwrap();
+        requests.prepare("active".into()).unwrap();
+        let (claim, mut canceled) = requests.claim("active").unwrap();
+        reset_session(&db, &generation, &requests, false).unwrap();
+        assert!(requests.claim("queued").is_err());
+        assert!(canceled
+            .try_recv()
+            .is_err_and(|error| { error == tokio::sync::oneshot::error::TryRecvError::Closed }));
+        assert!(!claim.finish());
+        record_history(&db, &generation, normal, rest);
+        record_history(&db, &generation, normal, graphql);
+        assert_eq!(history().len(), 1);
+
+        record_history(
+            &db,
+            &generation,
+            history_generation(&generation, false),
+            graphql,
+        );
+        assert_eq!(history().len(), 2);
+        reset_session(&db, &generation, &requests, true).unwrap();
+        assert!(history().is_empty());
+    }
+
+    #[test]
     fn cancel_before_claim_and_duplicate_claim_are_safe() {
         let requests = RestRequests::default();
         requests.prepare("one".into()).unwrap();
@@ -1168,7 +1311,7 @@ mod rest_cancel_tests {
             "method": "GET", "url": format!("http://{addr}/"), "body_type": "none"
         }))
         .unwrap();
-        let (result, ()) = tokio::join!(send_rest(&config, Some(claim)), async {
+        let (result, ()) = tokio::join!(send_rest(&config, Some(claim), None), async {
             ready_rx.await.unwrap();
             assert!(requests.cancel("body"));
         });

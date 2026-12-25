@@ -1,5 +1,6 @@
 <script lang="ts">
   import Sidebar from './components/Sidebar.svelte'
+  import { isPrivateSession } from './lib/privacy'
   import AppMenuBar from './components/workspace/AppMenuBar.svelte'
   import CommandPalette, { type CommandAction } from './components/workspace/CommandPalette.svelte'
   import WorkspaceShell from './components/workspace/WorkspaceShell.svelte'
@@ -359,6 +360,7 @@
   <Sidebar bind:activeView />
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     <AppMenuBar groups={menuGroups} onOpenPalette={() => (showCommandPalette = true)} />
+    {#if isPrivateSession()}<button class="border-b border-border bg-accent/10 px-3 py-1 text-left text-xs text-accent" onclick={() => (activeView = 'settings')}>Shared-computer mode on · Clear session or change mode</button>{/if}
     {#if requestOpenError}
       <div role="alert" class="border-b border-border bg-error/10 px-3 py-2 text-sm text-error">{requestOpenError} <button class="underline" onclick={() => (requestOpenError = null)}>Dismiss</button></div>
     {/if}

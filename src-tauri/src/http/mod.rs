@@ -6,7 +6,7 @@ use crate::models::{
 use reqwest::{cookie::Jar, redirect, Client};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -89,8 +89,24 @@ fragment TypeRef on __Type {
 
 static SHARED_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 static PUBLIC_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-static COOKIE_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-static COOKIE_JAR: OnceLock<Arc<Jar>> = OnceLock::new();
+static COOKIE_SESSION: LazyLock<Mutex<Arc<CookieSession>>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+pub(crate) struct CookieSession {
+    jar: Arc<Jar>,
+    client: OnceLock<Result<Client, String>>,
+}
+
+pub(crate) fn cookie_session() -> Arc<CookieSession> {
+    COOKIE_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub(crate) fn reset_cookie_session() {
+    *COOKIE_SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Arc::default();
+}
 
 // Reqwest's redirect callback cannot remove arbitrary user-supplied headers.
 // Stop at the response instead of replaying them to a different origin.
@@ -144,30 +160,28 @@ fn get_default_client(public: bool) -> Result<&'static Client, HttpError> {
         .map_err(|error| HttpError::RequestFailed(format!("Could not build HTTP client: {error}")))
 }
 
-fn get_cookie_jar() -> Arc<Jar> {
-    COOKIE_JAR.get_or_init(|| Arc::new(Jar::default())).clone()
-}
-
-fn get_cookie_client() -> Result<&'static Client, HttpError> {
-    COOKIE_CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .redirect(redirect_policy(false))
-                .referer(false)
-                .cookie_provider(get_cookie_jar())
-                .danger_accept_invalid_certs(false)
-                .pool_idle_timeout(Duration::from_secs(90))
-                .pool_max_idle_per_host(20)
-                .timeout(Duration::from_secs(120))
-                .connect_timeout(Duration::from_secs(30))
-                .tcp_nodelay(true)
-                .build()
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(|error| {
-            HttpError::RequestFailed(format!("Could not build cookie HTTP client: {error}"))
-        })
+impl CookieSession {
+    fn client(&self) -> Result<&Client, HttpError> {
+        self.client
+            .get_or_init(|| {
+                Client::builder()
+                    .redirect(redirect_policy(false))
+                    .referer(false)
+                    .cookie_provider(self.jar.clone())
+                    .danger_accept_invalid_certs(false)
+                    .pool_idle_timeout(Duration::from_secs(90))
+                    .pool_max_idle_per_host(20)
+                    .timeout(Duration::from_secs(120))
+                    .connect_timeout(Duration::from_secs(30))
+                    .tcp_nodelay(true)
+                    .build()
+                    .map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map_err(|error| {
+                HttpError::RequestFailed(format!("Could not build cookie HTTP client: {error}"))
+            })
+    }
 }
 
 fn validate_settings(settings: &RequestSettings) -> Result<(), HttpError> {
@@ -184,11 +198,11 @@ fn validate_settings(settings: &RequestSettings) -> Result<(), HttpError> {
     Ok(())
 }
 
-fn build_client(settings: &RequestSettings) -> Result<Client, HttpError> {
-    build_client_for_request(settings, false)
-}
-
-fn build_client_for_request(settings: &RequestSettings, public: bool) -> Result<Client, HttpError> {
+fn build_client_for_request(
+    settings: &RequestSettings,
+    public: bool,
+    cookies: Option<&CookieSession>,
+) -> Result<Client, HttpError> {
     validate_settings(settings)?;
 
     if settings == &RequestSettings::default() {
@@ -196,14 +210,15 @@ fn build_client_for_request(settings: &RequestSettings, public: bool) -> Result<
     }
 
     if !public
-        && settings.use_cookie_jar
         && settings.timeout_ms == RequestSettings::default().timeout_ms
         && settings.connect_timeout_ms == RequestSettings::default().connect_timeout_ms
         && settings.follow_redirects
         && settings.verify_ssl
         && settings.proxy_url.trim().is_empty()
     {
-        return Ok(get_cookie_client()?.clone());
+        if let Some(cookies) = cookies {
+            return Ok(cookies.client()?.clone());
+        }
     }
 
     let mut builder = Client::builder()
@@ -220,8 +235,8 @@ fn build_client_for_request(settings: &RequestSettings, public: bool) -> Result<
         builder = builder.redirect(redirect::Policy::none());
     }
 
-    if settings.use_cookie_jar {
-        builder = builder.cookie_provider(get_cookie_jar());
+    if let Some(cookies) = cookies {
+        builder = builder.cookie_provider(cookies.jar.clone());
     }
 
     let proxy_url = settings.proxy_url.trim();
@@ -245,6 +260,13 @@ pub enum HttpError {
 }
 
 pub async fn send_request(config: &RequestConfig) -> Result<ResponseData, HttpError> {
+    send_request_in_session(config, Some(&cookie_session())).await
+}
+
+pub(crate) async fn send_request_in_session(
+    config: &RequestConfig,
+    cookies: Option<&CookieSession>,
+) -> Result<ResponseData, HttpError> {
     if config.url == "900api://local-example/hello" {
         if !matches!(config.method, HttpMethod::GET) {
             return Err(HttpError::RequestFailed(
@@ -268,6 +290,8 @@ pub async fn send_request(config: &RequestConfig) -> Result<ResponseData, HttpEr
         }
     }
 
+    let cookies = cookies.filter(|_| config.settings.use_cookie_jar);
+
     // Only a plain, bodyless GET/HEAD with no user-controlled headers, auth,
     // cookies, query or URL credentials can be replayed across origins.
     let public = matches!(config.method, HttpMethod::GET | HttpMethod::HEAD)
@@ -281,11 +305,7 @@ pub async fn send_request(config: &RequestConfig) -> Result<ResponseData, HttpEr
         && url.query().is_none()
         && url.username().is_empty()
         && url.password().is_none();
-    let client = if public {
-        build_client_for_request(&config.settings, true)?
-    } else {
-        build_client(&config.settings)?
-    };
+    let client = build_client_for_request(&config.settings, public, cookies)?;
 
     let method = match config.method {
         HttpMethod::GET => reqwest::Method::GET,
@@ -730,6 +750,73 @@ fn optional_string(value: Option<&Value>) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn private_session_bypasses_and_reset_rotates_cookies() {
+        use axum::{routing::get, Router};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/set",
+                get(|| async { ([("set-cookie", "account=one; Path=/")], "ok") }),
+            )
+            .route(
+                "/read",
+                get(|headers: axum::http::HeaderMap| async move {
+                    headers
+                        .get("cookie")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned()
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let config = |path| -> RequestConfig {
+            serde_json::from_value(serde_json::json!({
+                "url": format!("{base}/{path}"),
+                "method": "GET",
+                "settings": { "use_cookie_jar": true }
+            }))
+            .unwrap()
+        };
+        let old = cookie_session();
+        let set = config("set");
+        let read = config("read");
+        send_request_in_session(&set, None).await.unwrap();
+        assert_eq!(
+            send_request_in_session(&read, Some(&old))
+                .await
+                .unwrap()
+                .body,
+            ""
+        );
+        send_request_in_session(&set, Some(&old)).await.unwrap();
+        assert_eq!(
+            send_request_in_session(&read, Some(&old))
+                .await
+                .unwrap()
+                .body,
+            "account=one"
+        );
+        assert_eq!(send_request_in_session(&read, None).await.unwrap().body, "");
+
+        reset_cookie_session();
+        let fresh = cookie_session();
+        assert!(!Arc::ptr_eq(&old, &fresh));
+        // A request retaining the old client can finish after the reset.
+        send_request_in_session(&set, Some(&old)).await.unwrap();
+        assert_eq!(
+            send_request_in_session(&read, Some(&fresh))
+                .await
+                .unwrap()
+                .body,
+            ""
+        );
+        server.abort();
+    }
+
     #[test]
     fn redirect_decisions_block_downgrades_and_protect_origins() {
         let secure = url::Url::parse("https://example.test/a").unwrap();
@@ -876,7 +963,7 @@ mod tests {
 
     #[test]
     fn test_default_settings_use_shared_client() {
-        let client = build_client(&RequestSettings::default());
+        let client = build_client_for_request(&RequestSettings::default(), false, None);
         assert!(client.is_ok());
     }
 
@@ -886,7 +973,7 @@ mod tests {
             use_cookie_jar: true,
             ..RequestSettings::default()
         };
-        let client = build_client(&settings);
+        let client = build_client_for_request(&settings, false, Some(&cookie_session()));
         assert!(client.is_ok());
     }
 
@@ -896,7 +983,9 @@ mod tests {
             timeout_ms: 0,
             ..RequestSettings::default()
         };
-        let err = build_client(&settings).unwrap_err().to_string();
+        let err = build_client_for_request(&settings, false, None)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Request timeout"));
     }
 
@@ -906,7 +995,9 @@ mod tests {
             proxy_url: "not a proxy url".to_string(),
             ..RequestSettings::default()
         };
-        let err = build_client(&settings).unwrap_err().to_string();
+        let err = build_client_for_request(&settings, false, None)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Invalid proxy URL"));
     }
 
