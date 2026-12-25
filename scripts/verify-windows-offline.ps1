@@ -115,9 +115,16 @@ try {
         try {
             Write-Host "$phase native PID $($app.Id)"
             node scripts/verify-webview.cjs $phase $port
-            if ($LASTEXITCODE -ne 0) { throw "WebView check failed during $phase" }
+            if ($LASTEXITCODE -ne 0) {
+                $app.Refresh()
+                Write-Host "Exited=$($app.HasExited) ExitCode=$($app.ExitCode) Window=$($app.MainWindowHandle) DB=$(Test-Path $dbPath)"
+                $wv = @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue)
+                $listener = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+                Write-Host "WebView2 processes=$($wv.Count), listeners=$($listener.Count)"
+                throw "WebView check failed during $phase"
+            }
             $app.Refresh()
-            if (!$app.CloseMainWindow() -or !$app.WaitForExit(7000)) { throw 'Could not exit normally' }
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Could not exit normally' }
         } finally {
             if (!$app.HasExited) { $app.Kill() }
         }

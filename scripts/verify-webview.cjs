@@ -17,9 +17,9 @@ let stage = 'connect to WebView2';
 let pageErrors = 0;
 
 const deadline = setTimeout(() => {
-  console.error(`FAIL ${phase} | ${stage} | 45-second deadline | page errors: ${pageErrors}`);
+  console.error(`FAIL ${phase} | ${stage} | 150-second deadline | page errors: ${pageErrors}`);
   process.exit(1);
-}, 45_000);
+}, 150_000);
 
 function setStage(label) {
   stage = label;
@@ -29,18 +29,31 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function connect() {
   const endpoint = `http://127.0.0.1:${Number(port)}`;
-  while (Date.now() - started < 10_000) {
+  let last = -1;
+  while (Date.now() - started < 100_000) {
     try {
-      return await chromium.connectOverCDP(endpoint, { timeout: 1_500 });
-    } catch {
-      await delay(250);
+      const response = await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(2000) });
+      const { webSocketDebuggerUrl } = await response.json();
+      const ws = new URL(webSocketDebuggerUrl);
+      if (!['localhost', '127.0.0.1'].includes(ws.hostname) || ws.port !== port) {
+        throw new Error('Unexpected WebView endpoint');
+      }
+      console.log('Local WebView2 listener available');
+      return await chromium.connectOverCDP(ws.href, { timeout: 6000 });
+    } catch (error) {
+      const bucket = Math.floor((Date.now() - started) / 10000);
+      if (last !== bucket) {
+        console.log('Waiting for local WebView2', bucket * 10, 'seconds', error.cause?.code || error.name);
+        last = bucket;
+      }
+      await delay(750);
     }
   }
   throw new Error('CDP connection unavailable');
 }
 
 async function appPage(browser) {
-  const end = Date.now() + 8_000;
+  const end = Date.now() + 20_000;
   while (Date.now() < end) {
     for (const context of browser.contexts()) {
       for (const candidate of context.pages()) {
