@@ -64,22 +64,34 @@ function Connected {
     finally { $tcp.Dispose() }
 }
 function RequireOffline {
-    if ((Connected) -or !(Get-NetFirewallRule -Name $rule -PolicyStore ActiveStore | Where-Object {
-        $_.Enabled -eq 'True' -and $_.Action -eq 'Block' -and $_.Direction -eq 'Outbound'
+    if ((Connected) -or (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object {
+        $_.Enabled -ne 'True' -or $_.DefaultOutboundAction -ne 'Block'
     })) { throw 'Outbound isolation not established' }
-    Write-Host 'PASS new external HTTPS connection blocked'
+    $extra = Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Enabled True -Action Allow |
+        Where-Object { $_.Name -notlike "$rule-*" }
+    if ($extra) { throw 'Unexpected outbound permission during the offline check' }
+    Write-Host 'PASS external HTTPS blocked, only CI management and the DNS service exempt'
 }
 if (!(Connected)) { throw 'Cannot establish baseline HTTPS connection' }
 $rule = "OfflineSmoke-$([guid]::NewGuid())"
-if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -ne True) {
-    Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
-}
-if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -ne True) { throw 'Firewall inactive' }
-# Independent expiry in case the test process stops before its finally block.
-$expiry = "Start-Sleep -Seconds 385; Remove-NetFirewallRule -Name '$rule' -ErrorAction SilentlyContinue"
-$watchdog = Start-Process pwsh -ArgumentList @('-NoProfile','-NonInteractive','-Command', $expiry) -PassThru
+$managers = @(Get-Process -Name Runner.Worker,Runner.Listener -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty Path -Unique)
+if (!$managers.Count -or ($managers | Where-Object { !(Test-Path $_) })) { throw 'Runner process missing' }
+$profiles = Get-NetFirewallProfile
+$prior = @(Get-NetFirewallRule -Direction Outbound -Enabled True -Action Allow)
 try {
-    New-NetFirewallRule -Name $rule -DisplayName $rule -Profile Any -Direction Outbound -Action Block -RemoteAddress Any | Out-Null
+    # Keep only runner management reachable while denying egress to setup,
+    # Edge Update, the installed app, WebView2, and other VM applications.
+    $i = 0
+    foreach ($program in $managers) {
+        $i++
+        New-NetFirewallRule -Name "$rule-$i" -DisplayName "$rule-$i" -Direction Outbound -Action Allow -Profile Any -Program $program -Protocol TCP -RemotePort 443 | Out-Null
+    }
+    foreach ($protocol in @('TCP','UDP')) {
+        New-NetFirewallRule -Name "$rule-$protocol" -DisplayName "$rule-$protocol" -Direction Outbound -Action Allow -Profile Any -Service Dnscache -Protocol $protocol -RemotePort 53 | Out-Null
+    }
+    Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True -DefaultOutboundAction Block
+    $prior | Disable-NetFirewallRule | Out-Null
     Start-Sleep 1
     RequireOffline
     RequireAbsent
@@ -124,8 +136,11 @@ print("PASS SQLite integrity, saved local request and exactly two 200 responses"
     if ($LASTEXITCODE -ne 0) { throw 'Persistence check failed' }
     RequireOffline
 } finally {
-    Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
-    if (!$watchdog.HasExited) { $watchdog.Kill() }
+    $prior | Enable-NetFirewallRule | Out-Null
+    foreach ($profile in $profiles) {
+        Set-NetFirewallProfile -Profile $profile.Name -DefaultOutboundAction $profile.DefaultOutboundAction
+    }
+    Get-NetFirewallRule -Name "$rule-*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     if (!(Connected)) { throw 'Connectivity not restored' }
-    Write-Host 'PASS temporary outbound block removed and connectivity restored'
+    Write-Host 'PASS temporary outbound restrictions removed and connectivity restored'
 }
