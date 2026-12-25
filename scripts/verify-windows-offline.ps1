@@ -32,6 +32,7 @@ function RunInstaller($file, $options, $limit) {
     $proc = Start-Process -FilePath $file -ArgumentList $options -PassThru
     if (!$proc.WaitForExit($limit)) { throw 'Installer timeout' }
     Write-Host "Exit code $($proc.ExitCode)"
+    if ($file -eq $uninstaller -and $proc.ExitCode -eq 19) { return } # Chromium UNINSTALL_SUCCESSFUL
     if ($proc.ExitCode -ne 0) { throw 'Installer failure' }
 }
 Write-Host "Initial runtime machine=$(RuntimeVersion $machine) user=$(RuntimeVersion $user) engines=$(@(RuntimeFiles).Count)"
@@ -65,6 +66,9 @@ function RequireOffline {
 }
 if (!(Connected)) { throw 'Cannot establish baseline HTTPS connection' }
 $rule = "OfflineSmoke-$([guid]::NewGuid())"
+if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -ne True) {
+    Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+}
 if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -ne True) { throw 'Firewall inactive' }
 # Independent expiry in case the test process stops before its finally block.
 $expiry = "Start-Sleep -Seconds 180; Remove-NetFirewallRule -Name '$rule' -ErrorAction SilentlyContinue"
