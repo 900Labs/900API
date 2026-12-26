@@ -19,3 +19,22 @@ describe('language storage and lookup', () => {
     expect(get(t)('__proto__')).toBe('__proto__')
   })
 })
+
+describe('save request translations', () => {
+  it('provides every save control and generated default in all supported languages', async () => {
+    const { locale, locales, t } = await import('./i18n')
+    const keys = ['language.choose', 'save.title', 'save.name', 'save.requestName', 'save.collection', 'save.createCollection', 'save.newCollectionName', 'save.collectionName', 'save.update', 'save.pending', 'save.localExample', 'save.gettingStarted', 'save.loadCollectionsError', 'save.removedNotice', 'save.toCollection', 'save.validation', 'save.untitled']
+    for (const { value } of locales) {
+      locale.set(value)
+      for (const key of keys) expect(get(t)(key), `${value}: ${key}`).not.toBe(key)
+      if (value !== 'en') {
+        expect(get(t)('save.title')).not.toBe('Save Request')
+        expect(get(t)('save.gettingStarted')).not.toBe('Getting Started')
+      }
+    }
+    locale.set('en')
+    expect(get(t)('save.title')).toBe('Save Request')
+    expect(get(t)('save.localExample')).toBe('Local example')
+    expect(get(t)('save.gettingStarted')).toBe('Getting Started')
+  })
+})
