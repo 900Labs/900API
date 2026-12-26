@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-15
+          - platform: macos-26
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
             signing_identity: '-'
@@ -41,12 +41,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: e3b8b91449ec5f044dd67d2a99aa2b9d8a33c360
+          ref: b1ab0304f216c346cdbfe3efff8bab89d86bcee9
           path: source
           persist-credentials: false
       - name: Verify candidate
         shell: bash
-        run: test "$(git rev-parse HEAD)" = e3b8b91449ec5f044dd67d2a99aa2b9d8a33c360
+        run: test "$(git rev-parse HEAD)" = b1ab0304f216c346cdbfe3efff8bab89d86bcee9
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: 22
@@ -68,6 +68,13 @@ jobs:
         run: npm run check:release-version -- v0.4.0
       - name: Install frontend dependencies
         run: npm ci
+      - name: Verify pinned Linux packaging helpers
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/prepare-appimage-tools.sh
+
       - name: Build release assets
         id: tauri
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
@@ -186,19 +193,19 @@ jobs:
         if: always() && matrix.platform == 'windows-latest' && steps.tauri.outcome == 'success'
         shell: pwsh
         run: |
-          $start = Get-Date
-          cargo test --release -p api900 --locked --lib user_files::tests --no-run
-          if ($LASTEXITCODE -ne 0) { throw 'Windows test compilation failed' }
-          $exe = Get-ChildItem target/release/deps/api900_lib-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (!$exe) { throw 'Missing file test binary' }
-          # Run the test binary with the runner's regular environment as for the MSI smoke.
-          & $exe.FullName 'user_files::tests' --nocapture
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "File checks exited $LASTEXITCODE"
-            Get-WinEvent -FilterHashtable @{LogName='System';StartTime=$start;Id=26} -ErrorAction SilentlyContinue |
-              Where-Object Message -Match 'api900_lib' | Select-Object -First 3 -ExpandProperty Message
-            Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$start;Id=1000,1001} -ErrorAction SilentlyContinue |
-              Where-Object Message -Match 'api900_lib' | Select-Object -First 3 -ExpandProperty Message
+          # Link the actual platform implementation and its tests as a focused test executable.
+          $suite = 'src-tauri/tests/native_files'
+          New-Item -ItemType Directory -Path "$suite/user_files" | Out-Null
+          '#![allow(dead_code)]', 'mod user_files;' | Set-Content "$suite/main.rs"
+          foreach ($file in @('user_files.rs', 'user_files/platform.rs')) {
+            Copy-Item "src-tauri/src/$file" "$suite/$file"
+            if ((Get-FileHash "src-tauri/src/$file").Hash -ne (Get-FileHash "$suite/$file").Hash) {
+              throw "Native test source mismatch"
+            }
+          }
+          $log = Join-Path $env:RUNNER_TEMP 'native-files.log'
+          cargo test --release -p api900 --locked --test native_files -- --nocapture | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0 -or !(Select-String -Quiet -Path $log -Pattern 'test result: ok. [3-9] passed')) {
             throw 'Windows native file checks failed'
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -215,7 +222,7 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: e3b8b91449ec5f044dd67d2a99aa2b9d8a33c360
+          ref: b1ab0304f216c346cdbfe3efff8bab89d86bcee9
           persist-credentials: false
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
         with:
@@ -225,7 +232,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = e3b8b91449ec5f044dd67d2a99aa2b9d8a33c360
+          test "$(git rev-parse HEAD)" = b1ab0304f216c346cdbfe3efff8bab89d86bcee9
           if [[ -n "$(find staged ! -type d ! -type f -print -quit)" ]]; then
             echo "Unexpected special file in packages" >&2
             exit 1
