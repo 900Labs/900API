@@ -49,7 +49,7 @@ jobs:
             Start-Sleep 8
             powershell.exe -NoProfile -NonInteractive -STA -File fixture/scripts/verify-shared.ps1 -AppPid $app.Id
             if ($LASTEXITCODE -ne 0) { throw 'Shared-computer check failed' }
-            if (!$app.CloseMainWindow() -or !$app.WaitForExit(12000)) { throw 'Could not exit normally' }
+            if (!$app.HasExited) { throw 'First app did not exit' }
           } finally {
             if (!$app.HasExited) { $app.Kill() }
           }
