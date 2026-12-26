@@ -53,9 +53,9 @@ cargo audit
 
 High and critical npm findings block release. Rust advisories and unmaintained transitive dependencies must be reviewed against actual reachability and documented before a release decision. An allowlist must be specific and kept in version control.
 
-### 0.4.0 dependency review
+### 0.4.1 dependency review
 
-The candidate locks `serde_json` at 1.0.157 and replaces the yanked `pin-project-lite` 0.2.17 with 0.2.19. The remaining Rust warnings are listed below. No advisory is suppressed.
+The npm and Cargo lockfiles retain the dependency versions from 0.4.0, including `serde_json` 1.0.157 and `pin-project-lite` 0.2.19. The remaining Rust warnings are listed below. No advisory is suppressed.
 
 | Dependency | Use and follow-up |
 | --- | --- |

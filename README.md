@@ -17,7 +17,7 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 
 ## What You Can Do
 
-**900API 0.4.0** is the current public version. [Download the release](https://github.com/900Labs/900API/releases/tag/v0.4.0) or see [what changed since 0.3.0](#what-changes-in-040).
+**900API 0.4.1** · [Download the latest release](https://github.com/900Labs/900API/releases/latest) or see [what changed in 0.4.1](#what-changed-in-041).
 
 - Send REST requests with query parameters, headers, authentication, JSON, raw text, multipart fields and files, binary uploads, and URL-encoded forms
 - Organize requests in collections and nested folders
@@ -33,11 +33,13 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 - Export portable 900API JSON or OpenAPI 3.0.3 JSON
 - Keep portable collection files in a Git repository without a hosted sync account
 
-### In development for 0.4.1
+### What changed in 0.4.1
 
-Use the globe at the bottom of the sidebar to select English, Spanish, French, German, Japanese or Simplified Chinese. You can try the local example, save it to a collection and review shared-computer settings in your language. Your saved names stay as you entered them. Updating a saved request keeps it in its collection. To move it, drag the request onto another collection in **Collections**. Some advanced tools and technical errors still appear in English.
+Use the globe at the bottom of the sidebar to select English, Spanish, French, German, Japanese or Simplified Chinese. You can try the local example, save it to a collection and review shared-computer settings in your language. Your saved names stay as you entered them. Some advanced tools and technical errors still appear in English.
 
-### What changes in 0.4.0
+Switching tools or tabs cancels a pending Save dialog. Updating a saved request keeps it in its collection. To move it, drag the request onto another collection in **Collections**.
+
+### What changed in 0.4.0
 
 You can cancel a slow REST request, recover your work after a restart, or move saved work to another computer with a [workspace backup](#back-up-or-move-your-workspace). The desktop app adds [file uploads](#send-files-from-the-desktop) and [shared-computer mode](#use-a-shared-computer). See the [changelog](CHANGELOG.md) for all changes.
 
@@ -80,7 +82,7 @@ npm run tauri:build
 
 ### Try It Offline
 
-The steps below use English labels. In 0.4.1 source builds, new local examples and their suggested collection names use the selected language.
+The steps below use English labels. In 0.4.1, new local examples and their suggested collection names use the selected language.
 
 1. Open **REST** in the desktop app and choose **Try offline**. In `v0.3.0`, the toolbar calls this **Try a local request**.
 2. Select **Send**. The built-in example returns `200 OK` and a JSON body from your own computer.
@@ -99,7 +101,7 @@ You can reopen the saved example and send it again in the desktop app. The comma
 
 While a request is running, choose **Cancel** to stop waiting and send again. You can switch tabs while a request runs and return to the original tab to see its result.
 
-Version 0.4.0 keeps open REST tabs when you switch tools or restart. Reopening the app never sends a request. Closing a modified tab asks whether to keep editing or discard the changes. If someone deletes the saved request while you edit it, select **Save** again to choose a collection for your copy.
+In regular mode, 900API keeps open REST tabs when you switch tools or restart. Reopening the app never sends a request. Closing a modified tab asks whether to keep editing or discard the changes. If someone deletes the saved request while you edit it, select **Save** again to choose a collection for your copy.
 
 For low-bandwidth use, choose a small endpoint for the first test. 900API does not contact a 900 Labs service during this flow.
 

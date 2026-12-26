@@ -9,7 +9,7 @@ Returns the application version string.
 
 ```typescript
 const version = await invoke<string>('get_app_version')
-// "0.4.0"
+// "0.4.1"
 ```
 
 ### `send_request`
