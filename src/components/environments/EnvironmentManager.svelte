@@ -66,7 +66,7 @@
       newEnvName = ''
       showNewEnv = false
       openEnvironment(env.id)
-      window.dispatchEvent(new CustomEvent('900api:environments-changed', { detail: { id: env.id } }))
+      window.dispatchEvent(new CustomEvent('900api:environments-changed', { detail: { createdId: env.id } }))
     } catch (e) {
       console.error('Failed to create environment:', e)
     }
@@ -100,8 +100,7 @@
       const env = environments.find((e) => e.id === id)
       if (env) {
         env.variables = snapshot
-        const detail = selectedId === id ? { id } : undefined
-        window.dispatchEvent(new CustomEvent('900api:environments-changed', { detail }))
+        window.dispatchEvent(new CustomEvent('900api:environments-changed'))
       }
     } catch (e) {
       console.error('Failed to save environment:', e)

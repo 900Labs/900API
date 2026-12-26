@@ -25,6 +25,8 @@
   let loading = $state(false)
   let error = $state<string | null>(null)
   let loadVersion = 0
+  // Retain explicit selections while overlapping refreshes are in flight.
+  let selectionIntent = ''
   const selectionKey = ENVIRONMENT_SELECTION_KEY
 
   function readSelection() {
@@ -48,6 +50,7 @@
   function selectEnvironment(id: string) {
     const env = environments.find((item) => item.id === id)
     selectedId = env?.id ?? ''
+    selectionIntent = selectedId
     try {
       if (!isPrivateSession()) localStorage.setItem(selectionKey, selectedId)
     } catch {
@@ -64,7 +67,7 @@
     })
   }
 
-  async function loadEnvironments(preferredId?: string) {
+  async function loadEnvironments() {
     const version = ++loadVersion
     loading = true
     error = null
@@ -73,7 +76,7 @@
       if (version !== loadVersion) return
       environments = loaded
       // No previous selection means no environment, including after a session reset.
-      selectEnvironment(preferredId ?? selectedId)
+      selectEnvironment(selectionIntent)
     } catch (e) {
       if (version === loadVersion) error = String(e)
     } finally {
@@ -96,16 +99,24 @@
   }
 
   $effect(() => {
-    loadEnvironments(readSelection())
+    selectionIntent = readSelection()
+    void loadEnvironments()
 
+    const refreshHandler = (event: Event) => {
+      const createdId = (event as CustomEvent<{ createdId?: string }>).detail?.createdId
+      if (typeof createdId === 'string') selectionIntent = createdId
+      void loadEnvironments()
+    }
     const selectHandler = (event: Event) => {
       const id = (event as CustomEvent<{ id?: string }>).detail?.id
-      void loadEnvironments(id)
+      if (typeof id !== 'string') return
+      selectionIntent = id
+      void loadEnvironments()
     }
-    window.addEventListener('900api:environments-changed', selectHandler)
+    window.addEventListener('900api:environments-changed', refreshHandler)
     window.addEventListener('900api:select-environment', selectHandler)
     return () => {
-      window.removeEventListener('900api:environments-changed', selectHandler)
+      window.removeEventListener('900api:environments-changed', refreshHandler)
       window.removeEventListener('900api:select-environment', selectHandler)
     }
   })

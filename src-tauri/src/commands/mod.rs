@@ -7,6 +7,7 @@ use crate::models::{
     KeyValue, RequestConfig, ResponseData, ResponseExample, SavedRequest,
 };
 use crate::scripting::ScriptOutput;
+use crate::test_runner::TestRuns;
 use crate::uploads::{PreparedUpload, UploadInput, UploadMode, UploadStore};
 use crate::AppState;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -328,6 +329,7 @@ pub fn reset_private_session(
         &state.db,
         &state.history_generation,
         &state.rest_requests,
+        &state.test_runs,
         &state.uploads,
         clear_history,
     )
@@ -337,18 +339,21 @@ fn reset_session(
     db: &Mutex<Option<Database>>,
     generation: &AtomicU64,
     rest_requests: &RestRequests,
+    test_runs: &TestRuns,
     uploads: &UploadStore,
     clear_history: bool,
 ) -> Result<(), String> {
     let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    // Fence the old session even when history deletion fails. Report that error to the caller.
+    rest_requests.cancel_all();
+    test_runs.cancel_all();
+    uploads.reset();
+    http::reset_cookie_session();
+    generation.fetch_add(1, Ordering::Release);
     if clear_history {
         let db = guard.as_ref().ok_or("Database not initialized")?;
         db.clear_history().map_err(|error| error.to_string())?;
     }
-    rest_requests.cancel_all();
-    uploads.reset();
-    http::reset_cookie_session();
-    generation.fetch_add(1, Ordering::Release);
     Ok(())
 }
 
@@ -896,20 +901,33 @@ pub async fn sync_git_push(state: tauri::State<'_, AppState>) -> Result<String, 
 
 #[tauri::command]
 pub async fn run_test_suite(
+    state: tauri::State<'_, AppState>,
     suite: crate::test_runner::TestSuite,
     environment_variables: Option<Vec<crate::models::EnvironmentVariable>>,
 ) -> Result<crate::test_runner::TestSuiteResult, String> {
     let env_vars = environment_variables.unwrap_or_default();
-    Ok(crate::test_runner::run_test_suite(&suite, &env_vars).await)
+    let mut cancellation = subscribe_test_run(&state.db, &state.test_runs);
+    crate::test_runner::run_test_suite(&suite, &env_vars, &mut cancellation).await
 }
 
 #[tauri::command]
 pub async fn run_test_suites(
+    state: tauri::State<'_, AppState>,
     suites: Vec<crate::test_runner::TestSuite>,
     environment_variables: Option<Vec<crate::models::EnvironmentVariable>>,
 ) -> Result<crate::test_runner::TestRunResult, String> {
     let env_vars = environment_variables.unwrap_or_default();
-    Ok(crate::test_runner::run_test_suites(suites, &env_vars).await)
+    let mut cancellation = subscribe_test_run(&state.db, &state.test_runs);
+    crate::test_runner::run_test_suites(suites, &env_vars, &mut cancellation).await
+}
+
+fn subscribe_test_run(
+    db: &Mutex<Option<Database>>,
+    test_runs: &TestRuns,
+) -> tokio::sync::watch::Receiver<()> {
+    // Register the run on the same side of the session reset as its other state.
+    let _guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    test_runs.subscribe()
 }
 
 #[tauri::command]
@@ -1233,6 +1251,140 @@ pub async fn import_openapi(
 mod rest_cancel_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn private_session_reset_cancels_active_test_runs_and_skips_queued_suites() {
+        use crate::test_runner::{run_test_suite, run_test_suites, TestRequest, TestSuite};
+        use axum::{routing::get, Router};
+        use std::{sync::Arc, time::Duration};
+        use tokio::{sync::mpsc, time::timeout};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let release_first = Arc::new(tokio::sync::Notify::new());
+        let queued_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (started, mut starts) = mpsc::unbounded_channel();
+        let router = Router::new()
+            .route(
+                "/hold",
+                get({
+                    let release_first = release_first.clone();
+                    move || async move {
+                        let _ = started.send(());
+                        release_first.notified().await;
+                        "first"
+                    }
+                }),
+            )
+            .route(
+                "/queued",
+                get({
+                    let queued_hits = queued_hits.clone();
+                    move || async move {
+                        queued_hits.fetch_add(1, Ordering::SeqCst);
+                        "queued"
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let suite = |route: &str| TestSuite {
+            id: route.into(),
+            name: route.into(),
+            request: TestRequest {
+                method: "GET".into(),
+                url: format!("{base}/{route}"),
+                headers: vec![],
+                params: vec![],
+                body_type: "none".into(),
+                body: String::new(),
+                auth: AuthConfig::default(),
+            },
+            assertions: vec![],
+            pre_request_script: String::new(),
+            test_script: String::new(),
+        };
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let db = Mutex::new(Some(db));
+        let test_runs = TestRuns::default();
+        let mut batch_cancellation = subscribe_test_run(&db, &test_runs);
+        let mut single_cancellation = subscribe_test_run(&db, &test_runs);
+        let batch = vec![suite("hold"), suite("queued")];
+        let single = suite("hold");
+        let batch_task =
+            tokio::spawn(async move { run_test_suites(batch, &[], &mut batch_cancellation).await });
+        let single_task =
+            tokio::spawn(
+                async move { run_test_suite(&single, &[], &mut single_cancellation).await },
+            );
+        let wait = Duration::from_secs(5);
+        for _ in 0..2 {
+            assert_eq!(timeout(wait, starts.recv()).await.unwrap(), Some(()));
+        }
+
+        reset_session(
+            &db,
+            &AtomicU64::default(),
+            &RestRequests::default(),
+            &test_runs,
+            &UploadStore::default(),
+            true,
+        )
+        .unwrap();
+        // Both client futures must complete as canceled while the server is still held.
+        assert_eq!(
+            timeout(wait, batch_task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err(),
+            "Test run canceled"
+        );
+        assert_eq!(
+            timeout(wait, single_task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err(),
+            "Test run canceled"
+        );
+        release_first.notify_waiters();
+        assert_eq!(queued_hits.load(Ordering::SeqCst), 0);
+
+        let mut cancellation = subscribe_test_run(&db, &test_runs);
+        let result = timeout(
+            wait,
+            run_test_suites(vec![suite("queued")], &[], &mut cancellation),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!((result.total, result.passed), (1, 1));
+        assert_eq!(queued_hits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[test]
+    fn history_error_does_not_leave_private_work_running() {
+        let db = Mutex::new(None);
+        let generation = AtomicU64::default();
+        let requests = RestRequests::default();
+        requests.prepare("queued".into()).unwrap();
+        let runs = TestRuns::default();
+        let previous = subscribe_test_run(&db, &runs);
+        let result = reset_session(
+            &db,
+            &generation,
+            &requests,
+            &runs,
+            &UploadStore::default(),
+            true,
+        );
+        assert_eq!(result.unwrap_err(), "Database not initialized");
+        assert!(previous.has_changed().unwrap());
+        assert!(requests.claim("queued").is_err());
+        assert_eq!(generation.load(Ordering::Acquire), 1);
+    }
+
     #[test]
     fn private_session_skips_history_and_reset_fences_late_writes() {
         let db = Database::open(std::path::Path::new(":memory:")).unwrap();
@@ -1274,7 +1426,15 @@ mod rest_cancel_tests {
         requests.prepare("queued".into()).unwrap();
         requests.prepare("active".into()).unwrap();
         let (claim, mut canceled) = requests.claim("active").unwrap();
-        reset_session(&db, &generation, &requests, &UploadStore::default(), false).unwrap();
+        reset_session(
+            &db,
+            &generation,
+            &requests,
+            &TestRuns::default(),
+            &UploadStore::default(),
+            false,
+        )
+        .unwrap();
         assert!(requests.claim("queued").is_err());
         assert!(canceled
             .try_recv()
@@ -1291,7 +1451,15 @@ mod rest_cancel_tests {
             graphql,
         );
         assert_eq!(history().len(), 2);
-        reset_session(&db, &generation, &requests, &UploadStore::default(), true).unwrap();
+        reset_session(
+            &db,
+            &generation,
+            &requests,
+            &TestRuns::default(),
+            &UploadStore::default(),
+            true,
+        )
+        .unwrap();
         assert!(history().is_empty());
     }
 

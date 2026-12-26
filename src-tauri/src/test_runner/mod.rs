@@ -2,6 +2,7 @@ use crate::http;
 use crate::models::{AuthConfig, HttpMethod, KeyValue, RequestConfig, ResponseData};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::watch;
 
 #[allow(dead_code)]
 #[derive(Debug, Error)]
@@ -132,7 +133,41 @@ impl TestRequest {
     }
 }
 
-pub async fn run_test_suite(
+pub(crate) struct TestRuns(watch::Sender<()>);
+
+impl Default for TestRuns {
+    fn default() -> Self {
+        Self(watch::channel(()).0)
+    }
+}
+
+impl TestRuns {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+        self.0.subscribe()
+    }
+
+    pub(crate) fn cancel_all(&self) {
+        self.0.send_replace(());
+    }
+}
+
+pub(crate) async fn run_test_suite(
+    suite: &TestSuite,
+    env_vars: &[crate::models::EnvironmentVariable],
+    cancellation: &mut watch::Receiver<()>,
+) -> Result<TestSuiteResult, String> {
+    let result = tokio::select! {
+        biased;
+        _ = cancellation.changed() => return Err("Test run canceled".into()),
+        result = execute_test_suite(suite, env_vars) => result,
+    };
+    if cancellation.has_changed().unwrap_or(true) {
+        return Err("Test run canceled".into());
+    }
+    Ok(result)
+}
+
+async fn execute_test_suite(
     suite: &TestSuite,
     env_vars: &[crate::models::EnvironmentVariable],
 ) -> TestSuiteResult {
@@ -222,15 +257,16 @@ pub async fn run_test_suite(
     }
 }
 
-pub async fn run_test_suites(
+pub(crate) async fn run_test_suites(
     suites: Vec<TestSuite>,
     env_vars: &[crate::models::EnvironmentVariable],
-) -> TestRunResult {
+    cancellation: &mut watch::Receiver<()>,
+) -> Result<TestRunResult, String> {
     let start = std::time::Instant::now();
     let mut results = Vec::with_capacity(suites.len());
 
     for suite in &suites {
-        let result = run_test_suite(suite, env_vars).await;
+        let result = run_test_suite(suite, env_vars, cancellation).await?;
         results.push(result);
     }
 
@@ -239,13 +275,13 @@ pub async fn run_test_suites(
     let passed = results.iter().filter(|r| r.passed).count();
     let failed = total - passed;
 
-    TestRunResult {
+    Ok(TestRunResult {
         total,
         passed,
         failed,
         duration_ms,
         results,
-    }
+    })
 }
 
 fn evaluate_assertion(assertion: &Assertion, response: &ResponseData) -> AssertionResult {

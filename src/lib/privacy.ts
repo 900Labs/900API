@@ -13,10 +13,40 @@ export function isPrivateSession(): boolean {
 /** Stop recovery writes before any asynchronous reset begins. */
 export async function resetPrivateSession(nextPrivate: boolean, clearHistory: boolean): Promise<void> {
   forcedPrivate = true
-  // Persist the safe state first; failures must never switch to regular mode.
-  localStorage.setItem(PRIVATE_SESSION_KEY, 'on')
-  await invoke('reset_private_session', { clearHistory })
-  localStorage.removeItem(REST_DRAFT_STORAGE_KEY)
-  localStorage.removeItem(ENVIRONMENT_SELECTION_KEY)
-  if (!nextPrivate) localStorage.setItem(PRIVATE_SESSION_KEY, 'off')
+  const failures: string[] = []
+
+  // Removing the two recovery values first can free space for the safe preference.
+  // Attempt each operation independently, including the native reset, so that one
+  // unavailable storage operation cannot prevent the others from being cleared.
+  try { localStorage.removeItem(REST_DRAFT_STORAGE_KEY) } catch { failures.push('Could not remove REST draft recovery data') }
+  try { localStorage.removeItem(ENVIRONMENT_SELECTION_KEY) } catch { failures.push('Could not remove the selected environment') }
+
+  let privatePreferenceSaved = false
+  try {
+    localStorage.setItem(PRIVATE_SESSION_KEY, 'on')
+    privatePreferenceSaved = true
+  } catch {
+    // Retry after the native reset, even if it fails.
+  }
+
+  try {
+    await invoke('reset_private_session', { clearHistory })
+  } catch {
+    failures.push('Could not complete the native session reset')
+  }
+
+  if (!privatePreferenceSaved) {
+    try {
+      localStorage.setItem(PRIVATE_SESSION_KEY, 'on')
+    } catch {
+      failures.push('Could not save the shared-computer preference')
+    }
+  }
+
+  if (failures.length) throw new Error(failures.join('. '))
+  if (!nextPrivate) {
+    try { localStorage.setItem(PRIVATE_SESSION_KEY, 'off') } catch {
+      throw new Error('Could not save the regular-mode preference')
+    }
+  }
 }
