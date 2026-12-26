@@ -93,6 +93,17 @@ Use a disposable profile, local fixtures and synthetic values. Record command co
 3. Send a fixture containing null and non-UTF-8 bytes to a loopback listener as binary and multipart with text fields. Compare bytes, field names, basename and boundary. Verify uploads skip history and a cross-origin redirect receives no file.
 4. Cancel the picker, replace and remove a file, exceed the size limit and switch tabs with a pending picker. Reopen or duplicate a draft and require reattachment. Verify no file paths, names, bytes or live tokens entered persisted request data.
 
+### 0.4.0 regression checks
+
+Use a disposable profile. Use loopback endpoints for every send.
+
+1. In shared mode run two test suites. Hold the first response, clear session and history, wait for the interface to reload, then release the response. The second endpoint must receive nothing. A fresh run must succeed.
+2. With **No environment** selected, open Environments and save the automatically displayed values. Verify that REST still shows **No environment** after restarting. Change the selection during a delayed save and check that the latest choice wins.
+3. Enter a recoverable draft, fill the disposable WebView store to quota and enable shared mode. Check that the native reset runs and a restart cannot restore the draft. Simulate an unavailable store and check the warning and native cleanup.
+4. Delay a replacement file read. Try Send by button, shortcut, Enter and menu. No send should start. Cancel to keep the previous file, then replace it successfully and verify the next send uses the new bytes.
+5. Import incomplete Bearer, Basic and API key settings alongside a valid variable reference and a No Auth override. Check the named warnings and ensure they contain no credential values.
+6. Send a multipart file and text field through same-origin 307 and 308 redirects. Compare method, boundary, length and exact bytes at both endpoints. Disable redirects and repeat. Also redirect to another origin. Neither case may reach the second endpoint.
+
 ## Review Standard
 
 - User-facing behavior and documentation must agree.

@@ -21,7 +21,9 @@ The app can keep HTTP cookies locally when a request explicitly enables the cook
 
 Enable this mode in **Settings** before starting sensitive work. The preference remains on across launches. The app skips REST draft recovery and new REST and GraphQL history, keeps test edits and the selected environment in memory, and bypasses the REST cookie jar. A confirmed mode change reloads the interface and discards current edits. Earlier history is retained unless you choose to remove it.
 
-**Clear session and history** cancels pending REST work, clears file selections and REST cookies, deletes all local request history and resets the interface. It preserves saved workspace records, regular-mode test suites, preferences and exported files. This is application cleanup. It does not erase operating-system records, the clipboard, remote server logs or files outside the app. People sharing the same operating-system account can still open saved data.
+**Clear session and history** cancels pending REST work and active Test Runner suites, discards queued tests, clears file selections and REST cookies, deletes all local request history and resets the interface. A server may still process a request it has received. It preserves saved workspace records, regular-mode test suites, preferences and exported files. This is application cleanup. It does not erase operating-system records, the clipboard, remote server logs or files outside the app. People sharing the same operating-system account can still open saved data.
+
+A confirmed reset removes recovery data before storing the mode preference so a full store can make room. It attempts native cleanup even if the WebView cannot write preferences. If an error appears, the current session stays private. Retry before handing over the computer because some data or preferences may remain on disk.
 
 ### Desktop file uploads
 

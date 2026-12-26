@@ -61,13 +61,13 @@ The embedded tree loads the collection list once and tells the workspace whether
 
 ### REST recovery
 
-The REST workbench stays mounted while other tools are visible. `src/lib/restDraftStorage.ts` selects editable request fields for the versioned WebView record `900api.rest-drafts`. It restores valid tabs and reports skipped records or failed writes. Response bodies, pending sends, and resolved environment values are excluded. The environment selector persists the ID separately in `900api-active-environment`. A deleted selection resolves to no environment.
+The REST workbench stays mounted while other tools are visible. `src/lib/restDraftStorage.ts` selects editable request fields for the versioned WebView record `900api.rest-drafts`. It restores valid tabs and reports skipped records or failed writes. Response bodies, pending sends, and resolved environment values are excluded. The environment selector persists the ID separately in `900api-active-environment`. A deleted selection resolves to no environment. Refreshing variables preserves the last selection, including an empty selection. Explicit selection and creation events carry the intended ID across overlapping loads.
 
 ### Shared sessions and file uploads
 
-`src/lib/privacy.ts` controls WebView recovery, environment selection and the session preference. Shared test suites stay in memory across tool changes. REST and GraphQL sends pass `privateSession` to skip SQLite history. A reset advances the history generation under the database lock, cancels REST reservations and replaces the shared cookie jar. Late completions from a previous generation cannot repopulate history.
+`src/lib/privacy.ts` controls WebView recovery, environment selection and the session preference. Shared test suites stay in memory across tool changes. REST and GraphQL sends pass `privateSession` to skip SQLite history. A reset advances the history generation under the database lock, cancels REST reservations, signals active Test Runner subscriptions and replaces the shared cookie jar. A single subscription spans the whole batch. Each suite checks it before starting and while awaiting scripts and HTTP. Late completions from a previous generation cannot repopulate history.
 
-`src-tauri/src/uploads.rs` reads a regular file selected through a native dialog into bounded memory. The WebView receives a token, basename and size. Rust resolves tokens at send time. Attachment bytes remain separate from the text request configuration. Recovered tabs store only file field placeholders and require reattachment. Upload sends bypass history and use the guarded redirect policy even for GET.
+`src-tauri/src/uploads.rs` reads a regular file selected through a native dialog into bounded memory. The WebView receives a token, basename and size. Rust resolves tokens at send time. While the picker reads a file, the editor blocks all Send actions for that tab. Late selections from a previous tab or body type are released. Attachment bytes remain separate from the text request configuration. Recovered tabs store only file field placeholders and require reattachment. Upload sends bypass history and use the guarded redirect policy even for GET.
 
 ### Workspace backups and migration
 

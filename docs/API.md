@@ -76,7 +76,9 @@ if (file) {
 
 Multipart sends accept one to eight files and a JSON array of text fields in `config.body`. Each file needs a nonblank field name. Binary sends use `mode: 'binary'`, one token with `field: ''`, `config.body_type: 'none'` and `config.body: ''`. Set the binary content type explicitly or accept `application/octet-stream`. The client sets length, transfer encoding and multipart boundaries. Multipart uploads with AWS Signature Version 4 are unsupported.
 
-The total file limit is 16 MiB per send. The native session can hold 64 selections and 64 MiB in total. The same selection can be sent again before release or reset. Release returns whether the token existed. A stale selection must be replaced through the picker.
+The total file limit is 16 MiB per send. The native session can hold 64 selections and 64 MiB in total. The editor blocks Send while a selection or replacement is pending. The same selection can be sent again before release or reset. Release returns whether the token existed. A stale selection must be replaced through the picker.
+
+For multipart bodies, the encoder supplies the boundary and wire length. When redirects are enabled, the client retains one copy of the encoded form to replay on same-origin 307 and 308 responses. With redirects disabled, it streams the original form. The file size limit applies before multipart encoding.
 
 ### `reset_private_session`
 
@@ -84,7 +86,7 @@ The total file limit is 16 MiB per send. The native session can hold 64 selectio
 await invoke('reset_private_session', { clearHistory: true })
 ```
 
-The native command cancels pending REST requests, invalidates file selections, replaces the cookie jar and prevents older REST or GraphQL replies from writing history. Only `clearHistory: true` deletes existing history. The caller separately clears WebView recovery and selection data, sets the mode preference and reloads the interface. Saved workspace records remain intact.
+The native command cancels pending REST requests and Test Runner runs, invalidates file selections, replaces the cookie jar and prevents older REST or GraphQL replies from writing history. Only `clearHistory: true` deletes existing history. A history deletion error is reported after pending work has been cancelled. The caller separately removes WebView recovery and selection data, attempts to persist the mode and reloads only when reset succeeds. Saved workspace records remain intact.
 
 ### `prepare_rest_request` and `cancel_rest_request`
 
@@ -472,7 +474,7 @@ type PostmanImportResult = Collection & {
 const result = await invoke<PostmanImportResult>('import_postman', { path })
 ```
 
-Collection variables, including disabled ones, create a separate environment in the same transaction. The caller chooses whether to activate it. Basic, Bearer, and API key authentication inherit from the nearest folder or collection unless overridden. Explicit `noauth` clears inheritance. Raw URLs and text form fields are supported. The summary identifies flattened folders and omitted content, including unsupported methods, file parts, scripts, examples, and unsupported authentication.
+Collection variables, including disabled ones, create a separate environment in the same transaction. The caller chooses whether to activate it. Basic, Bearer, and API key authentication inherit from the nearest folder or collection unless overridden. Explicit `noauth` clears inheritance. Missing or blank Basic, Bearer and API key fields and invalid API key locations produce request-specific warnings without including credential values. An omitted API key location defaults to the header. Variable references remain intact. Raw URLs and text form fields are supported. The summary identifies flattened folders and omitted content, including unsupported methods, file parts, scripts, examples, and unsupported authentication.
 
 ### `import_openapi`
 Imports an OpenAPI 3.x or Swagger 2.0 document, creating a new collection with all operations as requests.
@@ -718,7 +720,7 @@ const result = await invoke<TestRunResult>('run_test_suites', {
 })
 ```
 
-The desktop Test Runner can import saved requests from a collection as suites, including the saved pre-request and test scripts. Regular mode saves manually created and imported suites to local WebView storage. In shared-computer mode those saved suites are hidden and edits are temporary.
+The desktop Test Runner can import saved requests from a collection as suites, including the saved pre-request and test scripts. Regular mode saves manually created and imported suites to local WebView storage. In shared-computer mode those saved suites are hidden and edits are temporary. A session reset rejects active single and batch runs with `Test run canceled` and prevents the remaining suites from starting. A later run starts with a fresh cancellation subscription.
 
 ### `generate_collection_docs`
 Generates API documentation from a saved collection.

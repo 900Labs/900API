@@ -35,11 +35,11 @@ Workspace restore limits file size, record count, and nesting. It validates IDs,
 
 ### Desktop file selection
 
-A saved or imported request cannot supply a path for the upload command. The user selects a regular file in a native dialog. A bounded in-memory snapshot has a random token and is released on removal or session reset. The client limits file count and total bytes, rejects stale tokens, controls multipart framing and prevents cross-origin upload redirects. Review destinations before sending. Neither cancellation nor local cleanup can recall bytes a server already received.
+A saved or imported request cannot supply a path for the upload command. The user selects a regular file in a native dialog. A bounded in-memory snapshot has a random token and is released on removal or session reset. The client limits file count and total bytes, rejects stale tokens, controls multipart framing and prevents cross-origin upload redirects. A multipart 307 or 308 can resend a file to another path on the same origin if redirects are enabled. Review destinations before sending. Neither cancellation nor local cleanup can recall bytes a server already received.
 
 ### Shared computers
 
-Shared mode limits automatic retention. A session reset drops attachment references and replaces the cookie jar. A generation check prevents earlier network replies from adding history after cleanup. Saved credentials, old history retained by choice, exported files and other account data can still be accessible to the next user. Separate operating-system accounts provide stronger separation.
+Shared mode limits automatic retention. A session reset drops attachment references, replaces the cookie jar and cancels active and queued Test Runner work. An incomplete reset displays an error and stays private for the current session. Retry before leaving a shared device. A generation check prevents earlier network replies from adding history after cleanup. Saved credentials, old history retained by choice, exported files and other account data can still be accessible to the next user. Separate operating-system accounts provide stronger separation.
 
 ### Credential disclosure
 

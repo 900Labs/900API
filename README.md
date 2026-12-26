@@ -103,9 +103,11 @@ For low-bandwidth use, choose a small endpoint for the first test. 900API does n
 
 1. Open a REST request and check its method and destination. Use an endpoint that accepts files.
 2. In **Body**, choose **form-data** for a multipart request. Use **Add Field** for text and **Add file** for each attachment. Enter the field name your API expects next to each file. For a raw file body, choose **binary** and add one file.
-3. Check the names and sizes, then choose **Send**. The app reads the file when you select it. Choose **Replace** if you edit the original on disk.
+3. Check the names and sizes, then choose **Send**. The app reads the file when you select it. Choose **Replace** if you edit the original on disk. Send becomes available when the picker finishes reading your selection. Cancelling a replacement keeps the previous file.
 
 You can send up to eight multipart files or one binary file, with a combined limit of 16 MiB per request. Binary defaults to `application/octet-stream`. Set a different **Content-Type** header if your endpoint needs it. The app sets the multipart boundary automatically.
+
+With **Follow redirects** enabled, a 307 or 308 to the same origin resends the same multipart body. The app keeps one encoded copy in memory for this. Turn off redirects to stream the form directly. Uploads stop at redirects to other origins.
 
 Uploads skip history. A restored or duplicated tab requires **Reattach** before sending. To save a reusable request or generate a snippet, remove file attachments and switch out of binary mode first. The CLI and portable collection format support text bodies only.
 
@@ -115,7 +117,9 @@ Open **Settings → Shared-computer mode** before entering sensitive data. Selec
 
 REST tabs, test edits and your environment selection stay in memory. New REST and GraphQL sends skip history and REST bypasses the cookie jar. **Saved collections, environments and previous history can still be visible to others using this account.** Avoid saving credentials on a shared computer.
 
-Before handing over the computer, choose **Clear session** in Settings. Confirm **Clear session and history** only if you intend to delete all request history. This removes temporary work, attachments and REST cookies, and leaves shared-computer mode on if enabled. Switching the mode off also resets the session.
+Before handing over the computer, choose **Clear session** in Settings. Confirm **Clear session and history** only if you intend to delete all request history. This cancels pending REST sends and Test Runner suites, discards queued tests, and removes temporary work, attachments and REST cookies. Shared-computer mode stays on if enabled. A request that already reached a server can still have effects there. Switching the mode off also resets the session.
+
+If reset reports an error, retry before leaving the computer. The app keeps the current session private, but the next launch may use earlier settings if storage is unavailable.
 
 ## Collections, Environments, and Git
 
@@ -129,9 +133,9 @@ Collection files can contain credentials if you save literal authentication valu
 
 ### Import a Postman collection
 
-Choose **File → Import collection** and open a Postman v2.1 JSON file from your home folder. If the file is on a USB drive, copy it into your home folder first. 900API creates a collection and puts collection variables in a separate local environment. Choose **Use environment** to activate it. The previous selection stays active until you switch. If the selected environment is deleted, REST uses **No environment**.
+Choose **File → Import collection** and open a Postman v2.1 JSON file from your home folder. If the file is on a USB drive, copy it into your home folder first. 900API creates a collection and puts collection variables in a separate local environment. Choose **Use environment** to activate it. The previous selection stays active until you switch. Saving edits to an automatically opened environment leaves **No environment** unchanged. If the selected environment is deleted, REST uses **No environment**.
 
-Check the summary before sending. Basic, Bearer, and API key authentication can come from the collection, a folder, or the request. The closest setting wins, including an explicit **No Auth**. Folders are flattened. Review warnings about unsupported authentication, scripts, examples, file fields, unsupported methods, or incomplete URLs and bodies.
+Check the summary before sending. Basic, Bearer, and API key authentication can come from the collection, a folder, or the request. The closest setting wins, including an explicit **No Auth**. Folders are flattened. Check the named requests for missing authentication values or an invalid API key location. Confirm any intentional blanks. Also review warnings about unsupported authentication, scripts, examples, file fields, unsupported methods, or incomplete URLs and bodies.
 
 ### Back up or move your workspace
 

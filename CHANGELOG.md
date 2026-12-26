@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stop active and queued Test Runner suites when clearing a session. Clear recovery data even when browser storage is full and report any incomplete reset.
+- Keep the current environment selection when saving variable edits.
+- Wait for a pending file replacement before allowing Send through the button, keyboard or menu.
+- Name imported requests that need review for missing credentials or an invalid API key location.
+- Replay multipart requests with the original method, body and boundary on same-origin 307 and 308 redirects when enabled.
 - Show the Collections sidebar when importing or creating a collection from the File menu or command palette so warnings and the new environment are visible.
 - Preserve unsaved REST edits across tool switches and repeated opens of a saved request. Detect deleted requests on save and keep the draft editable.
 - Remember the selected environment across restarts. A missing selection falls back to **No environment**.
