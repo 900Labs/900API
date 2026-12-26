@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The language menu stays visible and clickable in compact windows. Escape returns focus to the language button.
+- The save dialog, validation and suggested offline names use the selected language. Cancelling a rename leaves the editor unchanged.
+
+### Changed
+
+- Expanded translations across workspace menus, collections, history, environment selection, common REST controls, backup and shared-computer settings in all six existing languages.
+- The welcome screen previews the local GET request and links to privacy settings. Compact controls, keyboard focus and contrast have been improved.
+- Added an [installation guide](docs/INSTALL.md) with package sizes, offline transfer, checksum verification and upgrade steps.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

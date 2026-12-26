@@ -21,6 +21,23 @@ The script runs these checks in order:
 
 The repository pins Rust 1.97.0, Rustfmt, and Clippy in `rust-toolchain.toml`. The test suite includes collection schema compatibility, root fallback for missing or cyclic portable parents, SQLite collection replacement, malformed optional state recovery, incremental SSE decoding with standards-correct end-of-stream handling, bounded JavaScript execution, browser-safe Tauri wrappers, delayed connection teardown races, privacy scanner file coverage, CLI process regressions for exit codes `1` and `2`, and positive and negative release artifact-set validation.
 
+## Language and save checks
+
+`npm test` checks the message catalogs for complete language coverage, matching placeholders and missing literal keys. To exercise the production UI on a Mac or Linux machine with the browser prerequisites installed, use a temporary Playwright installation. The setup downloads the browsers once. Run the following from the repository root.
+
+```bash
+npm ci
+npm run build
+browser_dir=$(mktemp -d)
+npm install --prefix "$browser_dir" --no-save playwright@1.61.1
+"$browser_dir/node_modules/.bin/playwright" install chromium webkit
+NODE_PATH="$browser_dir/node_modules" node scripts/check-usability.cjs
+```
+
+The check loads local build files, blocks external requests and simulates desktop commands. It tests both rendering engines at widths of 900, 1024, 1279 and 1280 pixels. At 900 × 600 it checks language persistence, privacy navigation, Send, Cancel, blank names and Save in all six languages. It also checks that changing language preserves the saved name.
+
+In an isolated desktop profile, choose a non-English language and follow the [offline example](INSTALL.md#try-and-save-a-local-request). Verify a local 200 response, a localized save dialog and the suggested names. Cancel an edit, reopen the dialog and confirm the original name remains. Save, quit, reopen the collection and send again. Check that the selected language and saved names survive restart.
+
 ## Dependency Review
 
 Before a public release, also run:

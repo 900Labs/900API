@@ -3,6 +3,7 @@
 Start here:
 
 - [README](../README.md): product purpose, installation, first request, desktop file uploads, shared-computer mode, Postman migration, workspace backups, collections, environments, Git, and CLI
+- [Installation](INSTALL.md): choose, verify and transfer a download, upgrade, and try a local request
 - [Architecture](ARCHITECTURE.md): runtime boundaries, storage, collection format, and failure behavior
 - [API Reference](API.md): Tauri command contracts used by the frontend
 - [Privacy Model](PRIVACY_MODEL.md): what stays local and what can leave the device
