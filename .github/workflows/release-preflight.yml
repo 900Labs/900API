@@ -76,9 +76,6 @@ jobs:
         with:
           projectPath: source
           args: ${{ matrix.args }}
-      - name: Check Windows native file handling
-        if: matrix.platform == 'windows-latest'
-        run: cargo test --release -p api900 --locked --lib user_files::tests
       - name: Stage packages
         shell: bash
         env:
@@ -185,6 +182,25 @@ jobs:
           if ($binaries.Count -ne 1) { throw "Expected one application executable, found $($binaries.Count)" }
           node ../fixture/scripts/worker-smoke.cjs $binaries[0].FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check Windows native file handling
+        if: always() && matrix.platform == 'windows-latest' && steps.tauri.outcome == 'success'
+        shell: pwsh
+        run: |
+          $start = Get-Date
+          cargo test --release -p api900 --locked --lib user_files::tests --no-run
+          if ($LASTEXITCODE -ne 0) { throw 'Windows test compilation failed' }
+          $exe = Get-ChildItem target/release/deps/api900_lib-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (!$exe) { throw 'Missing file test binary' }
+          # Run the test binary with the runner's regular environment as for the MSI smoke.
+          & $exe.FullName 'user_files::tests' --nocapture
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "File checks exited $LASTEXITCODE"
+            Get-WinEvent -FilterHashtable @{LogName='System';StartTime=$start;Id=26} -ErrorAction SilentlyContinue |
+              Where-Object Message -Match 'api900_lib' | Select-Object -First 3 -ExpandProperty Message
+            Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$start;Id=1000,1001} -ErrorAction SilentlyContinue |
+              Where-Object Message -Match 'api900_lib' | Select-Object -First 3 -ExpandProperty Message
+            throw 'Windows native file checks failed'
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: preflight-packages-${{ matrix.target }}
