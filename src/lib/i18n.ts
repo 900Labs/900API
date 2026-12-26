@@ -1,4 +1,10 @@
 import { writable, derived } from 'svelte/store'
+import { collectionMessages } from './messages/collections'
+import { menuMessages } from './messages/menu'
+import { railMessages } from './messages/rail'
+import { restMessages } from './messages/rest'
+import { settingsMessages } from './messages/settings'
+import { welcomeMessages } from './messages/welcome'
 
   export type Locale = 'en' | 'es' | 'fr' | 'de' | 'ja' | 'zh'
 
@@ -6,6 +12,26 @@ import { writable, derived } from 'svelte/store'
 
   const translations: Record<Locale, TranslationDict> = {
     en: {
+      "save.untitled": "Untitled Request",
+      "language.choose": "Choose language",
+      "save.title": "Save Request",
+      "save.updateTitle": "Update Request",
+      "save.updateCollectionHint": "This request stays in its current collection. Drag it in Collections to move it.",
+      "save.nameRequired": "Enter a name.",
+      "save.name": "Name",
+      "save.requestName": "Request name",
+      "save.collection": "Collection",
+      "save.createCollection": "Create a new collection",
+      "save.newCollectionName": "New collection name",
+      "save.collectionName": "Collection name",
+      "save.update": "Update",
+      "save.pending": "Saving...",
+      "save.localExample": "Local example",
+      "save.gettingStarted": "Getting Started",
+      "save.loadCollectionsError": "Could not load collections:",
+      "save.removedNotice": "The saved request was removed. Your edits are still in this tab. Choose a collection the next time you save.",
+      "save.toCollection": "Save to collection",
+      "save.validation": "Enter a request name and choose or name a collection.",
       "request.cancelled": "Request canceled.",
       "welcome.title": "Welcome to 900API",
       "welcome.offline": "Try offline",
@@ -81,6 +107,26 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'Version',
     },
     es: {
+      "save.untitled": "Solicitud sin título",
+      "language.choose": "Elegir idioma",
+      "save.title": "Guardar solicitud",
+      "save.updateTitle": "Actualizar solicitud",
+      "save.updateCollectionHint": "Esta solicitud permanece en su colección actual. Arrástrala en Colecciones para moverla.",
+      "save.nameRequired": "Introduce un nombre.",
+      "save.name": "Nombre",
+      "save.requestName": "Nombre de la solicitud",
+      "save.collection": "Colección",
+      "save.createCollection": "Crear una colección nueva",
+      "save.newCollectionName": "Nombre de la nueva colección",
+      "save.collectionName": "Nombre de la colección",
+      "save.update": "Actualizar",
+      "save.pending": "Guardando...",
+      "save.localExample": "Ejemplo local",
+      "save.gettingStarted": "Primeros pasos",
+      "save.loadCollectionsError": "No se pudieron cargar las colecciones:",
+      "save.removedNotice": "La solicitud guardada se eliminó. Tus cambios siguen en esta pestaña. Elige una colección la próxima vez que guardes.",
+      "save.toCollection": "Guardar en una colección",
+      "save.validation": "Introduce un nombre y elige o nombra una colección.",
       "request.cancelled": "Solicitud cancelada.",
       "welcome.title": "Te damos la bienvenida a 900API",
       "welcome.offline": "Probar sin conexión",
@@ -156,6 +202,26 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'Versión',
     },
     fr: {
+      "save.untitled": "Requête sans titre",
+      "language.choose": "Choisir la langue",
+      "save.title": "Enregistrer la requête",
+      "save.updateTitle": "Mettre à jour la requête",
+      "save.updateCollectionHint": "Cette requête reste dans sa collection actuelle. Faites-la glisser dans Collections pour la déplacer.",
+      "save.nameRequired": "Saisissez un nom.",
+      "save.name": "Nom",
+      "save.requestName": "Nom de la requête",
+      "save.collection": "Collection",
+      "save.createCollection": "Créer une collection",
+      "save.newCollectionName": "Nom de la nouvelle collection",
+      "save.collectionName": "Nom de la collection",
+      "save.update": "Mettre à jour",
+      "save.pending": "Enregistrement...",
+      "save.localExample": "Exemple local",
+      "save.gettingStarted": "Premiers pas",
+      "save.loadCollectionsError": "Impossible de charger les collections :",
+      "save.removedNotice": "La requête enregistrée a été supprimée. Vos modifications restent dans cet onglet. Choisissez une collection au prochain enregistrement.",
+      "save.toCollection": "Enregistrer dans une collection",
+      "save.validation": "Saisissez un nom et choisissez ou nommez une collection.",
       "request.cancelled": "Requête annulée.",
       "welcome.title": "Bienvenue dans 900API",
       "welcome.offline": "Essayer hors ligne",
@@ -231,6 +297,26 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'Version',
     },
     de: {
+      "save.untitled": "Unbenannte Anfrage",
+      "language.choose": "Sprache auswählen",
+      "save.title": "Anfrage speichern",
+      "save.updateTitle": "Anfrage aktualisieren",
+      "save.updateCollectionHint": "Die Anfrage bleibt in ihrer Sammlung. Unter „Sammlungen“ können Sie sie in eine andere Sammlung ziehen.",
+      "save.nameRequired": "Geben Sie einen Namen ein.",
+      "save.name": "Name",
+      "save.requestName": "Name der Anfrage",
+      "save.collection": "Sammlung",
+      "save.createCollection": "Neue Sammlung erstellen",
+      "save.newCollectionName": "Name der neuen Sammlung",
+      "save.collectionName": "Name der Sammlung",
+      "save.update": "Aktualisieren",
+      "save.pending": "Wird gespeichert...",
+      "save.localExample": "Lokales Beispiel",
+      "save.gettingStarted": "Erste Schritte",
+      "save.loadCollectionsError": "Sammlungen konnten nicht geladen werden:",
+      "save.removedNotice": "Die gespeicherte Anfrage wurde entfernt. Ihre Änderungen bleiben in diesem Tab. Wählen Sie beim nächsten Speichern eine Sammlung.",
+      "save.toCollection": "In Sammlung speichern",
+      "save.validation": "Geben Sie einen Namen ein und wählen oder benennen Sie eine Sammlung.",
       "request.cancelled": "Anfrage abgebrochen.",
       "welcome.title": "Willkommen bei 900API",
       "welcome.offline": "Offline ausprobieren",
@@ -306,6 +392,26 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'Version',
     },
     ja: {
+      "save.untitled": "無題のリクエスト",
+      "language.choose": "言語を選択",
+      "save.title": "リクエストを保存",
+      "save.updateTitle": "リクエストを更新",
+      "save.updateCollectionHint": "このリクエストは現在のコレクションに残ります。移動するには、コレクション内でドラッグしてください。",
+      "save.nameRequired": "名前を入力してください。",
+      "save.name": "名前",
+      "save.requestName": "リクエスト名",
+      "save.collection": "コレクション",
+      "save.createCollection": "新しいコレクションを作成",
+      "save.newCollectionName": "新しいコレクション名",
+      "save.collectionName": "コレクション名",
+      "save.update": "更新",
+      "save.pending": "保存中...",
+      "save.localExample": "ローカルの例",
+      "save.gettingStarted": "はじめに",
+      "save.loadCollectionsError": "コレクションを読み込めませんでした:",
+      "save.removedNotice": "保存済みリクエストは削除されました。編集内容はこのタブに残っています。次に保存するときにコレクションを選択してください。",
+      "save.toCollection": "コレクションに保存",
+      "save.validation": "リクエスト名を入力し、コレクションを選択または命名してください。",
       "request.cancelled": "リクエストをキャンセルしました。",
       "welcome.title": "900APIへようこそ",
       "welcome.offline": "オフラインで試す",
@@ -381,6 +487,26 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'バージョン',
     },
     zh: {
+      "save.untitled": "未命名请求",
+      "language.choose": "选择语言",
+      "save.title": "保存请求",
+      "save.updateTitle": "更新请求",
+      "save.updateCollectionHint": "此请求将保留在当前集合中。要移动它，请在集合中拖动它。",
+      "save.nameRequired": "请输入名称。",
+      "save.name": "名称",
+      "save.requestName": "请求名称",
+      "save.collection": "集合",
+      "save.createCollection": "创建新集合",
+      "save.newCollectionName": "新集合名称",
+      "save.collectionName": "集合名称",
+      "save.update": "更新",
+      "save.pending": "正在保存...",
+      "save.localExample": "本地示例",
+      "save.gettingStarted": "入门",
+      "save.loadCollectionsError": "无法加载集合：",
+      "save.removedNotice": "已保存的请求已被删除。您的更改仍在此标签页中。下次保存时请选择一个集合。",
+      "save.toCollection": "保存到集合",
+      "save.validation": "请输入请求名称，并选择或命名集合。",
       "request.cancelled": "请求已取消。",
       "welcome.title": "欢迎使用 900API",
       "welcome.offline": "离线试用",
@@ -466,6 +592,14 @@ import { writable, derived } from 'svelte/store'
     { value: 'zh', label: '中文', flag: '🇨🇳' },
   ]
 
+  const messages: Record<string, Record<Locale, string>> = {
+    ...collectionMessages, ...menuMessages, ...railMessages,
+    ...restMessages, ...settingsMessages, ...welcomeMessages,
+  }
+  for (const [key, values] of Object.entries(messages)) {
+    for (const { value } of locales) translations[value][key] = values[value]
+  }
+
   function readLocale(): Locale {
     try {
       const stored = localStorage.getItem('900api-locale')
@@ -478,14 +612,17 @@ import { writable, derived } from 'svelte/store'
   export const locale = writable<Locale>(readLocale())
 
   locale.subscribe((value) => {
+    if (typeof document !== 'undefined') document.documentElement.lang = value
     try { localStorage.setItem('900api-locale', value) } catch { /* language remains available for this session */ }
   })
 
   export const t = derived(locale, ($locale) => {
-    return (key: string): string => {
-      const dict = Object.hasOwn(translations, $locale) ? translations[$locale] : translations.en
-      if (Object.hasOwn(dict, key)) return dict[key]
-      if (Object.hasOwn(translations.en, key)) return translations.en[key]
-      return key
+    const dict = Object.hasOwn(translations, $locale) ? translations[$locale] : translations.en
+    return (key: string, values?: Record<string, string | number>): string => {
+      const message = Object.hasOwn(dict, key) ? dict[key]
+        : Object.hasOwn(translations.en, key) ? translations.en[key] : key
+      if (!values) return message
+      return message.replace(/\{(\w+)\}/g, (token, name) =>
+        Object.hasOwn(values, name) ? String(values[name]) : token)
     }
   })

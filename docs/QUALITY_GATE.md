@@ -21,6 +21,27 @@ The script runs these checks in order:
 
 The repository pins Rust 1.97.0, Rustfmt, and Clippy in `rust-toolchain.toml`. The test suite includes collection schema compatibility, root fallback for missing or cyclic portable parents, SQLite collection replacement, malformed optional state recovery, incremental SSE decoding with standards-correct end-of-stream handling, bounded JavaScript execution, browser-safe Tauri wrappers, delayed connection teardown races, privacy scanner file coverage, CLI process regressions for exit codes `1` and `2`, and positive and negative release artifact-set validation.
 
+## Language and save checks
+
+`npm test` checks the message catalogs for complete language coverage, matching placeholders and missing literal keys. CI also runs the production UI checks in Chromium and WebKit after the local gate. To exercise the production UI on a Mac or Linux machine with the browser prerequisites installed, use a temporary Playwright installation. The setup downloads the browsers once. Run the following from the repository root.
+
+```bash
+npm ci
+npm run build
+browser_dir=$(mktemp -d)
+npm install --prefix "$browser_dir" --no-save playwright@1.61.1
+"$browser_dir/node_modules/.bin/playwright" install chromium webkit
+NODE_PATH="$browser_dir/node_modules" node scripts/check-usability.cjs
+```
+
+The check loads local build files, blocks external requests and simulates desktop commands. It tests both rendering engines at widths of 900, 1024, 1279 and 1280 pixels. At 900 × 600 it checks language persistence, privacy navigation, Send, Cancel, blank names and Save in all six languages. It also checks that Update preserves the saved request ID, offers no new destination and keeps the renamed request visible across language changes.
+
+The test holds a collection lookup while leaving REST or switching tabs. Returning before the reply must still discard it. Late errors must stay out of the new view. A fresh keyboard Save from Settings must open a visible REST dialog.
+
+In an isolated desktop profile, choose a non-English language and follow the [offline example](INSTALL.md#try-and-save-a-local-request). Verify a local 200 response, a localized save dialog and the suggested names. Cancel an edit, reopen the dialog and confirm the original name remains. Save, quit, reopen the collection and send again. Check that the selected language and saved names survive restart.
+
+To check an update, clear the saved request name in the editor and select **Save**. Confirm that the dialog explains where to move a request and has no collection picker or new collection field. Rename the request, select **Update**, then quit and reopen. Check that the original collection contains one renamed request, that no extra collection appeared and that the request still sends.
+
 ## Dependency Review
 
 Before a public release, also run:
@@ -32,9 +53,9 @@ cargo audit
 
 High and critical npm findings block release. Rust advisories and unmaintained transitive dependencies must be reviewed against actual reachability and documented before a release decision. An allowlist must be specific and kept in version control.
 
-### 0.4.0 dependency review
+### 0.4.1 dependency review
 
-The candidate locks `serde_json` at 1.0.157 and replaces the yanked `pin-project-lite` 0.2.17 with 0.2.19. The remaining Rust warnings are listed below. No advisory is suppressed.
+The npm and Cargo lockfiles retain the dependency versions from 0.4.0, including `serde_json` 1.0.157 and `pin-project-lite` 0.2.19. The remaining Rust warnings are listed below. No advisory is suppressed.
 
 | Dependency | Use and follow-up |
 | --- | --- |

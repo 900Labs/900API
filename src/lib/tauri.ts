@@ -10,7 +10,7 @@ type TauriWindow = Window & {
 }
 
 const browserPreviewFallbacks: Record<string, unknown> = {
-  get_app_version: '0.4.0',
+  get_app_version: '0.4.1',
   list_collections: [],
   list_environments: [],
   list_history: [],

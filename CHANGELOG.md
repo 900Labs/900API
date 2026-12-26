@@ -5,7 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.1] - 2026-12-26
+
+### Fixed
+
+- The language menu stays visible and clickable in compact windows. Escape returns focus to the language button.
+- The save dialog, validation and suggested offline names use the selected language. Cancelling a rename leaves the editor unchanged.
+- Leaving REST or switching request tabs while the collection list loads cancels the pending Save dialog. A late reply can no longer block the new view.
+- Updating a saved request keeps it in its existing collection. The Update dialog no longer offers to create or choose a destination that it cannot use.
+
+### Changed
+
+- Expanded translations across workspace menus, collections, history, environment selection, common REST controls, backup and shared-computer settings in all six existing languages.
+- The welcome screen previews the local GET request and links to privacy settings. Compact controls, keyboard focus and contrast have been improved.
+- Added an [installation guide](docs/INSTALL.md) with package sizes, offline transfer, checksum verification and upgrade steps.
 
 ## [0.4.0] - 2026-12-26
 

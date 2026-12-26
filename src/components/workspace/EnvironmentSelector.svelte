@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
   import { ENVIRONMENT_SELECTION_KEY, isPrivateSession } from '../../lib/privacy'
   import { Plus, RefreshCw } from '@lucide/svelte'
@@ -54,7 +55,7 @@
     try {
       if (!isPrivateSession()) localStorage.setItem(selectionKey, selectedId)
     } catch {
-      error = 'Your environment selection will last for this session only.'
+      error = $t('rail.sessionOnly')
     }
     if (!env) {
       activeEnvironmentStore.set(null)
@@ -123,29 +124,29 @@
 </script>
 
 <div class="flex items-center gap-2">
-  <label for="workspace-environment-select" class="text-xs font-medium text-text-muted">Environment</label>
+  <label for="workspace-environment-select" class="sr-only">{$t('rail.environment')}</label>
   <select
     id="workspace-environment-select"
-    class="h-8 max-w-48 rounded border border-border bg-surface px-2 text-xs outline-none focus:border-accent"
+    class="h-8 w-36 sm:w-48 max-w-full rounded border border-border bg-surface px-2 text-xs outline-none focus:border-accent"
     bind:value={selectedId}
     onchange={(event) => selectEnvironment(event.currentTarget.value)}
     disabled={loading}
   >
-    <option value="">No environment</option>
+    <option value="">{$t('rail.noEnvironment')}</option>
     {#each environments as env (env.id)}
       <option value={env.id}>{env.name}</option>
     {/each}
   </select>
   <button
     class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text"
-    title="Refresh environments"
+    title={$t('rail.refreshEnvironments')} aria-label={$t('rail.refreshEnvironments')}
     onclick={() => loadEnvironments()}
   >
     <RefreshCw class="h-3.5 w-3.5" />
   </button>
   <button
     class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text"
-    title="New environment"
+    title={$t('rail.newEnvironment')} aria-label={$t('rail.newEnvironment')}
     onclick={() => (showNew = !showNew)}
   >
     <Plus class="h-3.5 w-3.5" />
@@ -158,12 +159,12 @@
 
 {#if showNew}
   <div class="absolute right-3 top-12 z-30 w-72 rounded-md border border-border bg-surface p-3 shadow-xl">
-    <label for="quick-env-name" class="mb-1 block text-xs font-medium text-text-muted">Environment name</label>
+    <label for="quick-env-name" class="mb-1 block text-xs font-medium text-text-muted">{$t('rail.environmentName')}</label>
     <div class="flex gap-2">
       <input
         id="quick-env-name"
         class="min-w-0 flex-1 rounded border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
-        placeholder="Development"
+        placeholder={$t('rail.development')}
         bind:value={newEnvName}
         onkeydown={(event) => event.key === 'Enter' && createEnvironment()}
       />
@@ -172,7 +173,7 @@
         onclick={createEnvironment}
         disabled={!newEnvName.trim()}
       >
-        Add
+        {$t('common.add')}
       </button>
     </div>
     {#if error}

@@ -6,9 +6,9 @@
   --color-surface-hover: #232733;
   --color-border: #2a2e3a;
   --color-text: #e4e6eb;
-  --color-text-muted: #8b8fa3;
-  --color-accent: #6366f1;
-  --color-accent-hover: #818cf8;
+  --color-text-muted: #a0a6bc;
+  --color-accent: #a5b0ff;
+  --color-accent-hover: #c7d2fe;
   --color-success: #22c55e;
   --color-warning: #f59e0b;
   --color-error: #ef4444;
@@ -45,4 +45,27 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--color-text-muted);
+}
+
+/* White labels need a darker fill than the accent used for links and borders. */
+.bg-accent {
+  background-color: #5146ce;
+}
+@media (hover: hover) {
+  .hover\:bg-accent-hover:hover {
+    background-color: #6054d9;
+  }
+}
+
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #bec8ff;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -17,7 +17,7 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 
 ## What You Can Do
 
-This guide covers **900API 0.4.0**. [Download the release](https://github.com/900Labs/900API/releases/tag/v0.4.0) or see [what changed since 0.3.0](#what-changes-in-040).
+**900API 0.4.1** · [Download the latest release](https://github.com/900Labs/900API/releases/latest) or see [what changed in 0.4.1](#what-changed-in-041).
 
 - Send REST requests with query parameters, headers, authentication, JSON, raw text, multipart fields and files, binary uploads, and URL-encoded forms
 - Organize requests in collections and nested folders
@@ -33,7 +33,13 @@ This guide covers **900API 0.4.0**. [Download the release](https://github.com/90
 - Export portable 900API JSON or OpenAPI 3.0.3 JSON
 - Keep portable collection files in a Git repository without a hosted sync account
 
-### What changes in 0.4.0
+### What changed in 0.4.1
+
+Use the globe at the bottom of the sidebar to select English, Spanish, French, German, Japanese or Simplified Chinese. You can try the local example, save it to a collection and review shared-computer settings in your language. Your saved names stay as you entered them. Some advanced tools and technical errors still appear in English.
+
+Switching tools or tabs cancels a pending Save dialog. Updating a saved request keeps it in its collection. To move it, drag the request onto another collection in **Collections**.
+
+### What changed in 0.4.0
 
 You can cancel a slow REST request, recover your work after a restart, or move saved work to another computer with a [workspace backup](#back-up-or-move-your-workspace). The desktop app adds [file uploads](#send-files-from-the-desktop) and [shared-computer mode](#use-a-shared-computer). See the [changelog](CHANGELOG.md) for all changes.
 
@@ -41,7 +47,7 @@ You can cancel a slow REST request, recover your work after a restart, or move s
 
 ## Install
 
-Download the latest published build for your operating system from [GitHub Releases](https://github.com/900Labs/900API/releases/latest). Release packages cover macOS arm64 and Intel DMGs, Linux AppImage, Debian, and RPM, plus Windows MSI and setup packages. Each completed release includes `SHA256SUMS.txt`.
+Download the latest published build for your operating system from [GitHub Releases](https://github.com/900Labs/900API/releases/latest). See the [installation guide](docs/INSTALL.md) for choosing, transferring and verifying a package. Release packages cover macOS arm64 and Intel DMGs, Linux AppImage, Debian, and RPM, plus Windows MSI and setup packages. Each completed release includes `SHA256SUMS.txt`.
 
 On Windows x64, choose the installer ending in `-offline-setup.exe` if the computer cannot download Microsoft Edge WebView2. Download it once on a connected computer and copy it to the target computer. Choose the smaller setup EXE or MSI for a connected machine or one that already has WebView2.
 
@@ -76,7 +82,7 @@ npm run tauri:build
 
 ### Try It Offline
 
-Use a source build containing this feature or 900API `v0.3.0` or later.
+The steps below use English labels. In 0.4.1, new local examples and their suggested collection names use the selected language.
 
 1. Open **REST** in the desktop app and choose **Try offline**. In `v0.3.0`, the toolbar calls this **Try a local request**.
 2. Select **Send**. The built-in example returns `200 OK` and a JSON body from your own computer.
@@ -95,7 +101,7 @@ You can reopen the saved example and send it again in the desktop app. The comma
 
 While a request is running, choose **Cancel** to stop waiting and send again. You can switch tabs while a request runs and return to the original tab to see its result.
 
-Version 0.4.0 keeps open REST tabs when you switch tools or restart. Reopening the app never sends a request. Closing a modified tab asks whether to keep editing or discard the changes. If someone deletes the saved request while you edit it, select **Save** again to choose a collection for your copy.
+In regular mode, 900API keeps open REST tabs when you switch tools or restart. Reopening the app never sends a request. Closing a modified tab asks whether to keep editing or discard the changes. If someone deletes the saved request while you edit it, select **Save** again to choose a collection for your copy.
 
 For low-bandwidth use, choose a small endpoint for the first test. 900API does not contact a 900 Labs service during this flow.
 
@@ -120,6 +126,8 @@ REST tabs, test edits and your environment selection stay in memory. New REST an
 Before handing over the computer, choose **Clear session** in Settings. Confirm **Clear session and history** only if you intend to delete all request history. This cancels pending REST sends and Test Runner suites, discards queued tests, and removes temporary work, attachments and REST cookies. Live WebSocket and SSE connections close, mock servers stop and Git Sync forgets the folder approval. Shared-computer mode stays on if enabled. If cleanup reports a failure, retry before leaving. A request that already reached a server can still have effects there. Switching the mode off also resets the session.
 
 If reset reports an error, retry before leaving the computer. The app keeps the current session private, but the next launch may use earlier settings if storage is unavailable.
+
+From the 0.4.1 welcome screen, the privacy link opens Settings. Review what stays on the computer before enabling shared-computer mode. Following the link alone leaves the mode unchanged.
 
 ## Collections, Environments, and Git
 
