@@ -69,6 +69,11 @@
   }
 
   let activeView = $state<ViewName>('requests')
+  let restViewGeneration = 0
+  function setActiveView(view: ViewName) {
+    if (activeView === 'requests' && view !== 'requests') restViewGeneration++
+    activeView = view
+  }
   let appVersion = $state('0.4.1')
   let showCommandPalette = $state(false)
   let collections = $state<Collection[]>([])
@@ -85,10 +90,10 @@
 
   function openRestAndDispatch(name: string) {
     requestSelection.invalidate()
-    activeView = 'requests'
-    // The REST editor stays mounted. Check the current tab and pending picker
-    // now, before a picker completion or tab switch can change what Send means.
-    if (name === 'send-request') dispatchClientAction(name)
+    setActiveView('requests')
+    // The mounted REST editor can capture the originating tab and view before
+    // a picker completes or another navigation starts. Save waits for DOM updates.
+    if (name === 'send-request' || name === 'save-request') dispatchClientAction(name)
     else setTimeout(() => dispatchClientAction(name), 0)
   }
 
@@ -153,7 +158,7 @@
       return
     }
     if (!requestSelection.isCurrent(selection)) return
-    activeView = 'requests'
+    setActiveView('requests')
     loadRequestStore.set({
       id: request.id,
       collectionId: request.collection_id,
@@ -174,14 +179,14 @@
 
   function openHistoryEntry(entry: HistoryEntry) {
     requestSelection.invalidate()
-    activeView = 'requests'
+    setActiveView('requests')
     setTimeout(() => {
       window.dispatchEvent(new CustomEvent('900api:open-history', { detail: entry }))
     }, 0)
   }
 
   function activateEnvironment(env: Environment) {
-    activeView = 'requests'
+    setActiveView('requests')
     activeEnvironmentStore.set({
       id: env.id,
       name: env.name,
@@ -237,16 +242,16 @@
     { id: 'open-code-snippets', group: $t('menu.request'), label: $t('menu.codeSnippet'), run: () => openRestAndDispatch('open-code-snippets') },
     { id: 'duplicate-request-tab', group: $t('menu.request'), label: $t('menu.duplicateTab'), run: () => openRestAndDispatch('duplicate-request-tab') },
     { id: 'close-request-tab', group: $t('menu.request'), label: $t('menu.closeTab'), run: () => openRestAndDispatch('close-request-tab') },
-    { id: 'view-rest', group: $t('menu.view'), label: $t('menu.rest'), run: () => (activeView = 'requests') },
-    { id: 'view-graphql', group: $t('menu.view'), label: $t('menu.graphql'), run: () => (activeView = 'graphql') },
-    { id: 'view-websocket', group: $t('menu.view'), label: $t('menu.websocket'), run: () => (activeView = 'websocket') },
-    { id: 'view-sse', group: $t('menu.view'), label: $t('menu.sse'), run: () => (activeView = 'sse') },
-    { id: 'view-grpc', group: $t('menu.view'), label: $t('menu.grpc'), run: () => (activeView = 'grpc') },
-    { id: 'view-mock', group: $t('menu.tools'), label: $t('menu.mock'), run: () => (activeView = 'mock') },
-    { id: 'view-sync', group: $t('menu.tools'), label: $t('menu.sync'), run: () => (activeView = 'sync') },
-    { id: 'view-tests', group: $t('menu.tools'), label: $t('menu.runner'), run: () => (activeView = 'tests') },
-    { id: 'view-docs', group: $t('menu.tools'), label: $t('menu.docs'), run: () => (activeView = 'docs') },
-    { id: 'view-settings', group: $t('menu.help'), label: $t('menu.settings'), run: () => (activeView = 'settings') },
+    { id: 'view-rest', group: $t('menu.view'), label: $t('menu.rest'), run: () => setActiveView('requests') },
+    { id: 'view-graphql', group: $t('menu.view'), label: $t('menu.graphql'), run: () => setActiveView('graphql') },
+    { id: 'view-websocket', group: $t('menu.view'), label: $t('menu.websocket'), run: () => setActiveView('websocket') },
+    { id: 'view-sse', group: $t('menu.view'), label: $t('menu.sse'), run: () => setActiveView('sse') },
+    { id: 'view-grpc', group: $t('menu.view'), label: $t('menu.grpc'), run: () => setActiveView('grpc') },
+    { id: 'view-mock', group: $t('menu.tools'), label: $t('menu.mock'), run: () => setActiveView('mock') },
+    { id: 'view-sync', group: $t('menu.tools'), label: $t('menu.sync'), run: () => setActiveView('sync') },
+    { id: 'view-tests', group: $t('menu.tools'), label: $t('menu.runner'), run: () => setActiveView('tests') },
+    { id: 'view-docs', group: $t('menu.tools'), label: $t('menu.docs'), run: () => setActiveView('docs') },
+    { id: 'view-settings', group: $t('menu.help'), label: $t('menu.settings'), run: () => setActiveView('settings') },
     { id: 'refresh-search-index', group: $t('menu.search'), label: $t('menu.refreshIndex'), detail: searchIndexError ?? [$t('menu.requestCount', { count: savedRequests.length }), $t('menu.collectionCount', { count: collections.length }), $t('menu.historyCount', { count: historyEntries.length })].join(', '), run: loadSearchIndex },
   ])
 
@@ -270,7 +275,7 @@
       group: $t('menu.collections'),
       label: collectionPath(collection.id),
       detail: collection.description || $t('menu.openCollection'),
-      run: () => (activeView = 'collections'),
+      run: () => setActiveView('collections'),
     })),
     ...environments.map((env) => ({
       id: `environment-${env.id}`,
@@ -327,14 +332,14 @@
     const unsubscribe = loadRequestStore.subscribe((request) => {
       if (request) {
         requestSelection.invalidate()
-        activeView = 'requests'
+        setActiveView('requests')
       }
     })
 
     function openCollectionRequest(event: Event) {
       requestSelection.invalidate()
       if (activeView === 'collections' && (event as CustomEvent<{ collectionId?: string }>).detail?.collectionId) {
-        activeView = 'requests'
+        setActiveView('requests')
       }
     }
 
@@ -376,15 +381,15 @@
 </script>
 
 <div class="flex h-screen w-screen overflow-hidden bg-bg text-text">
-  <Sidebar bind:activeView />
+  <Sidebar bind:activeView={() => activeView, setActiveView} />
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     <AppMenuBar groups={menuGroups} onOpenPalette={() => (showCommandPalette = true)} />
-    {#if $privateSession}<button class="border-b border-border bg-accent/10 px-3 py-1 text-left text-xs text-accent" onclick={() => (activeView = 'settings')}>{$t('menu.shared')}</button>{/if}
+    {#if $privateSession}<button class="border-b border-border bg-accent/10 px-3 py-1 text-left text-xs text-accent" onclick={() => setActiveView('settings')}>{$t('menu.shared')}</button>{/if}
     {#if requestOpenError}
       <div role="alert" class="border-b border-border bg-error/10 px-3 py-2 text-sm text-error">{requestOpenError} <button class="underline" onclick={() => (requestOpenError = null)}>Dismiss</button></div>
     {/if}
     <div class={activeView === 'requests' ? 'min-h-0 flex-1' : 'hidden'}>
-      <WorkspaceShell onSettings={() => (activeView = 'settings')} />
+      <WorkspaceShell getRestViewGeneration={() => restViewGeneration} onSettings={() => setActiveView('settings')} />
     </div>
     {#if activeView === 'graphql'}
       <GraphQLBuilder />

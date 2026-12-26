@@ -131,7 +131,7 @@
     scriptExecutionMessage: string | null
   }
 
-  let { embedded = false, emptyCollections = false, onImport = () => {}, onSettings }: { embedded?: boolean; emptyCollections?: boolean; onImport?: () => void; onSettings?: () => void } = $props()
+  let { embedded = false, emptyCollections = false, onImport = () => {}, onSettings, getRestViewGeneration = () => 0 }: { embedded?: boolean; emptyCollections?: boolean; onImport?: () => void; onSettings?: () => void; getRestViewGeneration?: () => number } = $props()
   type UploadRow = { id: string; field: string; token?: string; name?: string; size?: number }
   type PickedUpload = { token: string; name: string; size: number }
   const uploads = new SvelteMap<string, UploadRow[]>()
@@ -305,6 +305,11 @@
   const initialDraft = createBlankDraft()
   let requestTabs = $state<RequestDraft[]>([initialDraft])
   let activeRequestTabId = $state(initialDraft.tabId)
+  let saveDialogGeneration = 0
+  function setActiveRequestTab(tabId: string) {
+    if (activeRequestTabId !== tabId) saveDialogGeneration++
+    activeRequestTabId = tabId
+  }
   let activeUploads = $derived(uploads.get(activeRequestTabId) ?? [])
 
   let method = $state<HttpMethod>(initialDraft.method)
@@ -621,7 +626,7 @@
     persistActiveDraft()
     const next = requestTabs.find((tab) => tab.tabId === tabId)
     if (!next) return
-    activeRequestTabId = tabId
+    setActiveRequestTab(tabId)
     applyDraft(next)
   }
 
@@ -629,7 +634,7 @@
     persistActiveDraft()
     const draft = createBlankDraft(collectionId)
     requestTabs = [...requestTabs, draft]
-    activeRequestTabId = draft.tabId
+    setActiveRequestTab(draft.tabId)
     applyDraft(draft)
   }
 
@@ -642,7 +647,7 @@
     draft.url = '900api://local-example/hello'
     draft.dirty = true
     requestTabs = replaceInitial ? [draft] : [...requestTabs, draft]
-    activeRequestTabId = draft.tabId
+    setActiveRequestTab(draft.tabId)
     applyDraft(draft)
     await tick()
     if (activeRequestTabId === draft.tabId) sendButton?.focus()
@@ -674,7 +679,7 @@
       scriptExecutionMessage: null,
     }
     requestTabs = [...requestTabs, clone]
-    activeRequestTabId = clone.tabId
+    setActiveRequestTab(clone.tabId)
     applyDraft(clone)
   }
 
@@ -704,7 +709,7 @@
     if (requestTabs.length === 1) {
       const draft = createBlankDraft()
       requestTabs = [draft]
-      activeRequestTabId = draft.tabId
+      setActiveRequestTab(draft.tabId)
       applyDraft(draft)
       return
     }
@@ -714,7 +719,7 @@
     requestTabs = requestTabs.filter((tab) => tab.tabId !== tabId)
     if (tabId === activeRequestTabId) {
       const next = requestTabs[Math.max(0, index - 1)]
-      activeRequestTabId = next.tabId
+      setActiveRequestTab(next.tabId)
       applyDraft(next)
     }
   }
@@ -1782,7 +1787,7 @@
       persistActiveDraft()
       const draft = draftFromRequestConfig(config, `${config.method} ${shortUrl(config.url) || 'Imported cURL'}`, true)
       requestTabs = [...requestTabs, draft]
-      activeRequestTabId = draft.tabId
+      setActiveRequestTab(draft.tabId)
       applyDraft(draft)
       showImportCurlDialog = false
       curlInput = ''
@@ -1864,34 +1869,40 @@
         ? { ...current, collectionId: data.collectionId }
         : { ...current, ...restDraftFields(parseSavedDraft(data)), tabId: current.tabId, configTab: current.configTab }
       requestTabs[index] = draft
-      activeRequestTabId = draft.tabId
+      setActiveRequestTab(draft.tabId)
       applyDraft(draft)
       return
     }
 
     const draft = parseSavedDraft(data)
     requestTabs = [...requestTabs, draft]
-    activeRequestTabId = draft.tabId
+    setActiveRequestTab(draft.tabId)
     applyDraft(draft)
   }
 
   async function openSaveDialog() {
     if (guardApiKeyLocation() || guardUploadExport()) return
     const originId = activeRequestTabId
+    const attempt = ++saveDialogGeneration
+    const viewGeneration = getRestViewGeneration()
+    const isCurrent = () => attempt === saveDialogGeneration && viewGeneration === getRestViewGeneration() && activeRequestTabId === originId
+    let loadedCollections: Collection[]
     try {
-      collections = await invoke<Collection[]>('list_collections')
+      loadedCollections = await invoke<Collection[]>('list_collections')
     } catch (e) {
-      error = `${$t('save.loadCollectionsError')} ${String(e)}`
+      if (isCurrent()) error = `${$t('save.loadCollectionsError')} ${String(e)}`
       return
     }
-    if (activeRequestTabId !== originId || discardDialog.open || showSaveDialog || savingRequest) return
+    if (!isCurrent() || discardDialog.open || showSaveDialog || savingRequest) return
+    collections = loadedCollections
     saveCollectionId = collections.find((collection) => collection.id === currentCollectionId)?.id ?? collections[0]?.id ?? ''
     newCollectionName = collections.length === 0 && url === '900api://local-example/hello' ? $t('save.gettingStarted') : ''
     saveError = null
     dialogName = saveName.trim() ? saveName : `${method} ${url}`
     showSaveDialog = true
     await tick()
-    saveDialog?.showModal()
+    if (isCurrent()) saveDialog?.showModal()
+    else showSaveDialog = false
   }
 
   function saveOrPrompt() {
@@ -2015,7 +2026,7 @@
       draft.dirty = true
     }
     requestTabs = [...requestTabs, draft]
-    activeRequestTabId = draft.tabId
+    setActiveRequestTab(draft.tabId)
     applyDraft(draft)
   }
 
@@ -2047,7 +2058,7 @@
       const { tabs, activeTabId } = restored.session
       const restoredTabs = tabs.map((draft) => ({ ...draft, ...emptyResponse }))
       requestTabs = restoredTabs
-      activeRequestTabId = activeTabId
+      setActiveRequestTab(activeTabId)
       welcomeDismissed = restored.session.welcomeDismissed
       applyDraft(restoredTabs.find((tab) => tab.tabId === activeTabId) ?? restoredTabs[0])
     }

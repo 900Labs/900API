@@ -34,6 +34,12 @@ async function exercise(engine) {
         transformCallback: () => 1,
         unregisterCallback() {},
         async invoke(cmd, args) {
+          if (cmd === 'list_collections' && window.holdNextCollections) {
+            window.holdNextCollections = false
+            return new Promise((resolve, reject) => {
+              window.releaseCollections = fail => fail ? reject('obsolete collection error') : resolve([])
+            })
+          }
           if (cmd === 'get_app_version') return '0.4.1'
           if (cmd === 'create_collection') return { id: 'group', name: args.name, parent_id: null }
           if (cmd === 'create_request') {
@@ -46,6 +52,46 @@ async function exercise(engine) {
       }
     })
     await page.goto(origin)
+    // A collection response belongs to the REST view that requested it. Navigation
+    // must cancel the pending dialog even when the user returns before the reply.
+    await page.locator('#welcome-offline').click()
+    const nav = label => page.locator('nav [aria-label="' + label + '"]')
+    const saveEnglish = page.getByRole('button', { name: 'Save', exact: true })
+    async function startSave() {
+      await page.evaluate(() => { window.holdNextCollections = true; window.releaseCollections = null })
+      await saveEnglish.click()
+      await page.waitForFunction(() => typeof window.releaseCollections === 'function')
+    }
+    async function finishSave(fail = false) {
+      await page.evaluate(async fail => {
+        window.releaseCollections(fail)
+        // Allow the resolved IPC promise and the resulting UI update to settle.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      }, fail)
+      assert.equal(await page.locator('dialog[open]').count(), 0, 'Navigation must discard the pending save dialog')
+      assert.equal(await page.getByText('obsolete collection error', { exact: false }).count(), 0)
+    }
+    for (const returnBeforeReply of [false, true]) {
+      await startSave()
+      await nav('Settings').click()
+      await page.locator('#privacy-heading').waitFor()
+      if (returnBeforeReply) await nav('REST').click()
+      await finishSave()
+      if (!returnBeforeReply) await nav('REST').click()
+      assert.equal(await page.locator('dialog[open]').count(), 0, 'Returning to REST must not show a stale dialog')
+    }
+    for (const fail of [false, true]) {
+      await startSave()
+      await page.keyboard.press('Control+n')
+      await page.getByRole('button', { name: /GET Local example/ }).click()
+      await finishSave(fail)
+    }
+    await nav('Settings').click()
+    await page.keyboard.press('Control+s')
+    await page.getByRole('dialog', { name: 'Save Request' }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => localStorage.clear())
+    await page.reload()
     const trigger = page.locator('[aria-controls="sidebar-language-menu"]')
     const menu = page.locator('#sidebar-language-menu')
     await trigger.focus()

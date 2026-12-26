@@ -8,7 +8,7 @@
   import HistoryPanel from './HistoryPanel.svelte'
   import EnvironmentPanel from './EnvironmentPanel.svelte'
 
-  let { onSettings }: { onSettings: () => void } = $props()
+  let { onSettings, getRestViewGeneration }: { onSettings: () => void; getRestViewGeneration: () => number } = $props()
 
   type RailTab = 'collections' | 'history' | 'variables'
 
@@ -103,7 +103,7 @@
     </aside>
 
     <section class="min-w-0 flex-1">
-      <RequestBuilder {onSettings} embedded {emptyCollections} onImport={importCollection} />
+      <RequestBuilder {onSettings} {getRestViewGeneration} embedded {emptyCollections} onImport={importCollection} />
     </section>
   </div>
 </div>
