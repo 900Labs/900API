@@ -38,3 +38,49 @@ describe('save request translations', () => {
     expect(get(t)('save.gettingStarted')).toBe('Getting Started')
   })
 })
+
+describe('workspace messages', () => {
+  it('registers complete catalogs with the same placeholders in each language', async () => {
+    const { locale, locales, t } = await import('./i18n')
+    type Catalog = Record<string, Record<string, string>>
+    const modules = import.meta.glob<Record<string, Catalog>>('./messages/*.ts', { eager: true })
+    const seen = new Set<string>()
+    const tokens = (s: string) => s.match(/\{\w+\}/g)?.sort() ?? []
+    for (const module of Object.values(modules)) {
+      for (const catalog of Object.values(module)) {
+        for (const [key, values] of Object.entries(catalog)) {
+          expect(seen.has(key), key).toBe(false)
+          seen.add(key)
+          for (const { value } of locales) {
+            locale.set(value)
+            const message = values[value]
+            expect(message?.trim(), value + ' ' + key).toBeTruthy()
+            expect(tokens(message), value + ' ' + key).toEqual(tokens(values.en))
+            expect(get(t)(key), value + ' ' + key).toBe(message)
+          }
+        }
+      }
+    }
+    expect(seen.has('menu.use')).toBe(true)
+  })
+
+  it('resolves literal translation keys used by the interface', async () => {
+    const { t } = await import('./i18n')
+    const components = import.meta.glob<string>('../**/*.svelte', { eager: true, query: '?raw', import: 'default' })
+    for (const [path, source] of Object.entries(components)) {
+      for (const [, key] of source.matchAll(/\$t\(['"]([^'"]+)['"]/g)) {
+        expect(get(t)(key), path + ' ' + key).not.toBe(key)
+      }
+    }
+  })
+
+  it('inserts counts and user names once, in the order the language requires', async () => {
+    const { locale, t } = await import('./i18n')
+    locale.set('de')
+    expect(get(t)('menu.use', { name: '$& {{dev}} {name}' })).toBe('$& {{dev}} {name} verwenden')
+    expect(get(t)('menu.requestCount', { count: 0 })).toContain('0')
+    locale.set('en')
+    expect(get(t)('menu.use', { name: 'Local' })).toBe('Use Local')
+    expect(get(t)('menu.use', {})).toBe('Use {name}')
+  })
+})

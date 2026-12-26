@@ -1,4 +1,10 @@
 import { writable, derived } from 'svelte/store'
+import { collectionMessages } from './messages/collections'
+import { menuMessages } from './messages/menu'
+import { railMessages } from './messages/rail'
+import { restMessages } from './messages/rest'
+import { settingsMessages } from './messages/settings'
+import { welcomeMessages } from './messages/welcome'
 
   export type Locale = 'en' | 'es' | 'fr' | 'de' | 'ja' | 'zh'
 
@@ -568,6 +574,14 @@ import { writable, derived } from 'svelte/store'
     { value: 'zh', label: '中文', flag: '🇨🇳' },
   ]
 
+  const messages: Record<string, Record<Locale, string>> = {
+    ...collectionMessages, ...menuMessages, ...railMessages,
+    ...restMessages, ...settingsMessages, ...welcomeMessages,
+  }
+  for (const [key, values] of Object.entries(messages)) {
+    for (const { value } of locales) translations[value][key] = values[value]
+  }
+
   function readLocale(): Locale {
     try {
       const stored = localStorage.getItem('900api-locale')
@@ -580,14 +594,17 @@ import { writable, derived } from 'svelte/store'
   export const locale = writable<Locale>(readLocale())
 
   locale.subscribe((value) => {
+    if (typeof document !== 'undefined') document.documentElement.lang = value
     try { localStorage.setItem('900api-locale', value) } catch { /* language remains available for this session */ }
   })
 
   export const t = derived(locale, ($locale) => {
-    return (key: string): string => {
-      const dict = Object.hasOwn(translations, $locale) ? translations[$locale] : translations.en
-      if (Object.hasOwn(dict, key)) return dict[key]
-      if (Object.hasOwn(translations.en, key)) return translations.en[key]
-      return key
+    const dict = Object.hasOwn(translations, $locale) ? translations[$locale] : translations.en
+    return (key: string, values?: Record<string, string | number>): string => {
+      const message = Object.hasOwn(dict, key) ? dict[key]
+        : Object.hasOwn(translations.en, key) ? translations.en[key] : key
+      if (!values) return message
+      return message.replace(/\{(\w+)\}/g, (token, name) =>
+        Object.hasOwn(values, name) ? String(values[name]) : token)
     }
   })

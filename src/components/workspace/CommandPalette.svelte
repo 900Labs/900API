@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../../lib/i18n'
   import { Search, X } from '@lucide/svelte'
 
   export type CommandAction = {
@@ -95,18 +96,18 @@
         <Search class="h-4 w-4 text-text-muted" />
         <input
           class="flex-1 bg-transparent text-sm outline-none placeholder:text-text-muted"
-          placeholder="Search commands, requests, collections, history"
+          placeholder={$t('menu.placeholder')}
           bind:value={query}
           bind:this={searchInput}
         />
-        <button class="rounded p-1 text-text-muted hover:bg-surface-hover hover:text-text" onclick={close} title="Close">
+        <button class="rounded p-1 text-text-muted hover:bg-surface-hover hover:text-text" onclick={close} title={$t('menu.close')}>
           <X class="h-4 w-4" />
         </button>
       </div>
 
       <div class="max-h-[55vh] overflow-y-auto p-2">
         {#if filteredActions.length === 0}
-          <p class="px-3 py-6 text-center text-sm text-text-muted">No commands found.</p>
+          <p class="px-3 py-6 text-center text-sm text-text-muted">{$t('menu.noCommands')}</p>
         {:else}
           {#each filteredActions as action, index (action.id)}
             <button
@@ -114,11 +115,11 @@
               onmouseenter={() => (selectedIndex = index)}
               onclick={() => runAction(action)}
             >
-              <span class="w-24 shrink-0 text-xs uppercase text-text-muted">{action.group}</span>
+              <span class="w-24 shrink-0 break-words text-xs uppercase text-text-muted">{action.group}</span>
               <span class="min-w-0 flex-1">
-                <span class="block truncate">{action.label}</span>
+                <span class="block break-words">{action.label}</span>
                 {#if action.detail}
-                  <span class="block truncate text-xs text-text-muted">{action.detail}</span>
+                  <span class="block break-words text-xs text-text-muted">{action.detail}</span>
                 {/if}
               </span>
               {#if action.shortcut}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './lib/i18n'
   import Sidebar from './components/Sidebar.svelte'
   import { privateSession, privacyResetGeneration } from './lib/privacy'
   import AppMenuBar from './components/workspace/AppMenuBar.svelte'
@@ -68,7 +69,7 @@
   }
 
   let activeView = $state<ViewName>('requests')
-  let appVersion = $state('0.4.0')
+  let appVersion = $state('0.4.1')
   let showCommandPalette = $state(false)
   let collections = $state<Collection[]>([])
   let savedRequests = $state<RequestSummary[]>([])
@@ -227,55 +228,55 @@
   }
 
   let baseCommandActions = $derived<CommandAction[]>([
-    { id: 'new-request', group: 'File', label: 'New REST request', shortcut: 'Ctrl N', run: () => openRestAndDispatch('new-request') },
-    { id: 'save-request', group: 'File', label: 'Save active request', shortcut: 'Ctrl S', run: () => openRestAndDispatch('save-request') },
-    { id: 'import-curl', group: 'File', label: 'Import cURL', run: () => openRestAndDispatch('import-curl') },
-    { id: 'import-collection', group: 'File', label: 'Import collection', run: () => openRestAndDispatch('workspace-import-collection') },
-    { id: 'new-collection', group: 'File', label: 'New collection', run: () => openRestAndDispatch('workspace-new-collection') },
-    { id: 'send-request', group: 'Request', label: 'Send active request', shortcut: 'Ctrl Enter', run: () => openRestAndDispatch('send-request') },
-    { id: 'open-code-snippets', group: 'Request', label: 'Generate code snippet', run: () => openRestAndDispatch('open-code-snippets') },
-    { id: 'duplicate-request-tab', group: 'Request', label: 'Duplicate request tab', run: () => openRestAndDispatch('duplicate-request-tab') },
-    { id: 'close-request-tab', group: 'Request', label: 'Close request tab', run: () => openRestAndDispatch('close-request-tab') },
-    { id: 'view-rest', group: 'View', label: 'REST workbench', run: () => (activeView = 'requests') },
-    { id: 'view-graphql', group: 'View', label: 'GraphQL client', run: () => (activeView = 'graphql') },
-    { id: 'view-websocket', group: 'View', label: 'WebSocket client', run: () => (activeView = 'websocket') },
-    { id: 'view-sse', group: 'View', label: 'SSE client', run: () => (activeView = 'sse') },
-    { id: 'view-grpc', group: 'View', label: 'gRPC client', run: () => (activeView = 'grpc') },
-    { id: 'view-mock', group: 'Tools', label: 'Mock server', run: () => (activeView = 'mock') },
-    { id: 'view-sync', group: 'Tools', label: 'Git sync', run: () => (activeView = 'sync') },
-    { id: 'view-tests', group: 'Tools', label: 'Collection runner', run: () => (activeView = 'tests') },
-    { id: 'view-docs', group: 'Tools', label: 'API docs generator', run: () => (activeView = 'docs') },
-    { id: 'view-settings', group: 'Help', label: 'Settings', run: () => (activeView = 'settings') },
-    { id: 'refresh-search-index', group: 'Search', label: 'Refresh local search index', detail: searchIndexError ?? `${savedRequests.length} requests, ${collections.length} collections, ${historyEntries.length} history items`, run: loadSearchIndex },
+    { id: 'new-request', group: $t('menu.file'), label: $t('menu.newRequest'), shortcut: 'Ctrl N', run: () => openRestAndDispatch('new-request') },
+    { id: 'save-request', group: $t('menu.file'), label: $t('menu.saveRequest'), shortcut: 'Ctrl S', run: () => openRestAndDispatch('save-request') },
+    { id: 'import-curl', group: $t('menu.file'), label: $t('menu.importCurl'), run: () => openRestAndDispatch('import-curl') },
+    { id: 'import-collection', group: $t('menu.file'), label: $t('menu.importCollection'), run: () => openRestAndDispatch('workspace-import-collection') },
+    { id: 'new-collection', group: $t('menu.file'), label: $t('menu.newCollection'), run: () => openRestAndDispatch('workspace-new-collection') },
+    { id: 'send-request', group: $t('menu.request'), label: $t('menu.sendRequest'), shortcut: 'Ctrl Enter', run: () => openRestAndDispatch('send-request') },
+    { id: 'open-code-snippets', group: $t('menu.request'), label: $t('menu.codeSnippet'), run: () => openRestAndDispatch('open-code-snippets') },
+    { id: 'duplicate-request-tab', group: $t('menu.request'), label: $t('menu.duplicateTab'), run: () => openRestAndDispatch('duplicate-request-tab') },
+    { id: 'close-request-tab', group: $t('menu.request'), label: $t('menu.closeTab'), run: () => openRestAndDispatch('close-request-tab') },
+    { id: 'view-rest', group: $t('menu.view'), label: $t('menu.rest'), run: () => (activeView = 'requests') },
+    { id: 'view-graphql', group: $t('menu.view'), label: $t('menu.graphql'), run: () => (activeView = 'graphql') },
+    { id: 'view-websocket', group: $t('menu.view'), label: $t('menu.websocket'), run: () => (activeView = 'websocket') },
+    { id: 'view-sse', group: $t('menu.view'), label: $t('menu.sse'), run: () => (activeView = 'sse') },
+    { id: 'view-grpc', group: $t('menu.view'), label: $t('menu.grpc'), run: () => (activeView = 'grpc') },
+    { id: 'view-mock', group: $t('menu.tools'), label: $t('menu.mock'), run: () => (activeView = 'mock') },
+    { id: 'view-sync', group: $t('menu.tools'), label: $t('menu.sync'), run: () => (activeView = 'sync') },
+    { id: 'view-tests', group: $t('menu.tools'), label: $t('menu.runner'), run: () => (activeView = 'tests') },
+    { id: 'view-docs', group: $t('menu.tools'), label: $t('menu.docs'), run: () => (activeView = 'docs') },
+    { id: 'view-settings', group: $t('menu.help'), label: $t('menu.settings'), run: () => (activeView = 'settings') },
+    { id: 'refresh-search-index', group: $t('menu.search'), label: $t('menu.refreshIndex'), detail: searchIndexError ?? [$t('menu.requestCount', { count: savedRequests.length }), $t('menu.collectionCount', { count: collections.length }), $t('menu.historyCount', { count: historyEntries.length })].join(', '), run: loadSearchIndex },
   ])
 
   let searchResultActions = $derived<CommandAction[]>([
     ...savedRequests.map((request) => ({
       id: `request-${request.id}`,
-      group: 'Requests',
+      group: $t('menu.requests'),
       label: `${request.method} ${request.name}`,
       detail: `${collectionPath(request.collection_id)} · ${request.url}`,
       run: () => { void openSavedRequest(request.id) },
     })),
     ...historyEntries.map((entry) => ({
       id: `history-${entry.id}`,
-      group: 'History',
+      group: $t('menu.history'),
       label: `${entry.method} ${shortUrl(entry.url) || entry.url}`,
       detail: `${entry.status} · ${entry.time_ms} ms · ${formatDate(entry.created_at)}`,
       run: () => openHistoryEntry(entry),
     })),
     ...collections.map((collection) => ({
       id: `collection-${collection.id}`,
-      group: 'Collections',
+      group: $t('menu.collections'),
       label: collectionPath(collection.id),
-      detail: collection.description || 'Open collection manager',
+      detail: collection.description || $t('menu.openCollection'),
       run: () => (activeView = 'collections'),
     })),
     ...environments.map((env) => ({
       id: `environment-${env.id}`,
-      group: 'Environments',
-      label: `Use ${env.name}`,
-      detail: `${parseEnvironmentVariables(env).filter((variable) => variable.enabled).length} enabled variables`,
+      group: $t('menu.environments'),
+      label: $t('menu.use', { name: env.name }),
+      detail: $t('menu.variableCount', { count: parseEnvironmentVariables(env).filter((variable) => variable.enabled).length }),
       run: () => activateEnvironment(env),
     })),
   ])
@@ -284,23 +285,23 @@
 
   let menuGroups = $derived([
     {
-      label: 'File',
+      label: $t('menu.file'),
       actions: baseCommandActions.filter((action) => ['new-request', 'save-request', 'import-curl', 'new-collection', 'import-collection'].includes(action.id)),
     },
     {
-      label: 'Request',
+      label: $t('menu.request'),
       actions: baseCommandActions.filter((action) => ['send-request', 'open-code-snippets', 'duplicate-request-tab', 'close-request-tab'].includes(action.id)),
     },
     {
-      label: 'View',
+      label: $t('menu.view'),
       actions: baseCommandActions.filter((action) => ['view-rest', 'view-graphql', 'view-websocket', 'view-sse', 'view-grpc'].includes(action.id)),
     },
     {
-      label: 'Tools',
+      label: $t('menu.tools'),
       actions: baseCommandActions.filter((action) => ['view-mock', 'view-sync', 'view-tests', 'view-docs'].includes(action.id)),
     },
     {
-      label: 'Help',
+      label: $t('menu.help'),
       actions: baseCommandActions.filter((action) => ['view-settings'].includes(action.id)),
     },
   ])
@@ -338,6 +339,7 @@
     }
 
     function handleKeydown(event: KeyboardEvent) {
+      if (event.defaultPrevented || showCommandPalette || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
       const modifier = event.metaKey || event.ctrlKey
       if (modifier && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -377,12 +379,12 @@
   <Sidebar bind:activeView />
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     <AppMenuBar groups={menuGroups} onOpenPalette={() => (showCommandPalette = true)} />
-    {#if $privateSession}<button class="border-b border-border bg-accent/10 px-3 py-1 text-left text-xs text-accent" onclick={() => (activeView = 'settings')}>Shared-computer mode on · Clear session or change mode</button>{/if}
+    {#if $privateSession}<button class="border-b border-border bg-accent/10 px-3 py-1 text-left text-xs text-accent" onclick={() => (activeView = 'settings')}>{$t('menu.shared')}</button>{/if}
     {#if requestOpenError}
       <div role="alert" class="border-b border-border bg-error/10 px-3 py-2 text-sm text-error">{requestOpenError} <button class="underline" onclick={() => (requestOpenError = null)}>Dismiss</button></div>
     {/if}
     <div class={activeView === 'requests' ? 'min-h-0 flex-1' : 'hidden'}>
-      <WorkspaceShell />
+      <WorkspaceShell onSettings={() => (activeView = 'settings')} />
     </div>
     {#if activeView === 'graphql'}
       <GraphQLBuilder />

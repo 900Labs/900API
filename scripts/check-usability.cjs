@@ -7,12 +7,12 @@ const { chromium, webkit } = require('playwright')
 const origin = 'https://workbench.test'
 const dist = path.resolve(__dirname, '../dist')
 const cases = [
-  ['es', 'Guardar solicitud', 'Guardar', 'Primeros pasos'],
-  ['fr', 'Enregistrer la requête', 'Enregistrer', 'Premiers pas'],
-  ['de', 'Anfrage speichern', 'Speichern', 'Erste Schritte'],
-  ['ja', 'リクエストを保存', '保存', 'はじめに'],
-  ['zh', '保存请求', '保存', '入门'],
-  ['en', 'Save Request', 'Save', 'Getting Started'],
+  ['es', 'Enviar', 'Modo de ordenador compartido', 'Guardar solicitud', 'Guardar', 'Primeros pasos'],
+  ['fr', 'Envoyer', 'Mode ordinateur partagé', 'Enregistrer la requête', 'Enregistrer', 'Premiers pas'],
+  ['de', 'Senden', 'Modus für gemeinsam genutzte Computer', 'Anfrage speichern', 'Speichern', 'Erste Schritte'],
+  ['ja', '送信', '共有コンピューターモード', 'リクエストを保存', '保存', 'はじめに'],
+  ['zh', '发送', '共享电脑模式', '保存请求', '保存', '入门'],
+  ['en', 'Send', 'Shared-computer mode', 'Save Request', 'Save', 'Getting Started'],
 ]
 
 async function exercise(engine) {
@@ -66,22 +66,36 @@ async function exercise(engine) {
     await trigger.click()
     await page.locator('h1').first().click()
     await menu.waitFor({ state: 'hidden' })
-    for (const [locale, title, save, collection] of cases) {
+    for (const [locale, send, prefs, title, save, collection] of cases) {
       await trigger.click()
       await menu.locator('button[lang="' + locale + '"]').click({ delay: 80 })
       await page.waitForFunction(lang => localStorage.getItem('900api-locale') === lang, locale)
+      await page.waitForFunction(lang => document.documentElement.lang === lang, locale)
+      await page.locator('#welcome-offline ~ button').click()
+      assert((await page.locator('#privacy-heading').innerText()).includes(prefs), locale + ' settings')
       await page.reload()
-      await page.locator('h1 + button').click()
+      await page.locator('#welcome-offline').click()
+      assert.equal(await page.locator('html').getAttribute('lang'), locale)
+      await page.getByRole('button', { name: send, exact: true }).click()
+      await page.getByText('200 OK', { exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 900)
+      assert(!await page.locator('body').innerText().then(s => /(?:rest|menu|tree|prefs|rail)\.\w+|\{count\}/.test(s)))
       const saveButton = page.getByRole('button', { name: save, exact: true })
       await saveButton.click()
       const dialog = page.getByRole('dialog', { name: title, exact: true })
       await dialog.waitFor()
+      const box = await dialog.boundingBox()
+      assert(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 900 && box.y + box.height <= 600)
       assert.equal(await dialog.locator('#new-collection-name').inputValue(), collection)
       const name = dialog.locator('#save-name-input')
       assert(await name.evaluate(input => input === document.activeElement))
+      const originalName = await name.inputValue()
+      await name.fill('Discard this rename')
       await page.keyboard.press('Escape')
       await dialog.waitFor({ state: 'hidden' })
       await saveButton.click()
+      assert.equal(await name.inputValue(), originalName)
+      assert.deepEqual(await page.evaluate(() => window.saves), [])
       await name.fill('  ')
       assert(await dialog.locator('[type="submit"]').isDisabled())
       await name.fill('Project 42')
@@ -95,7 +109,7 @@ async function exercise(engine) {
       await page.reload()
     }
     assert.deepEqual(errors, [])
-    console.log(engine.name(), 'passed chooser, six localized save flows and preserved names')
+    console.log(engine.name(), 'passed chooser, privacy links, six localized send/save flows and preserved names')
   } finally {
     await browser.close()
   }

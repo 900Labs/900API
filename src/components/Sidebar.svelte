@@ -32,7 +32,7 @@
   ]
 
   let showLocaleMenu = $state(false)
-  let appVersion = $state('0.4.0')
+  let appVersion = $state('0.4.1')
   let localeControl: HTMLDivElement
   let localeButton: HTMLButtonElement
 

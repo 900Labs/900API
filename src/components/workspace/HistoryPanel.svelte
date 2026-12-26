@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
   import { RefreshCw, Trash2 } from '@lucide/svelte'
 
@@ -80,12 +81,12 @@
 
 <div class="flex h-full flex-col">
   <div class="flex items-center justify-between border-b border-border p-2">
-    <h2 class="text-sm font-medium">History</h2>
+    <h2 class="text-sm font-medium">{$t('rail.history')}</h2>
     <div class="flex gap-1">
-      <button class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text" title="Refresh" onclick={loadHistory}>
+      <button class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text" title={$t('common.refresh')} aria-label={$t('common.refresh')} onclick={loadHistory}>
         <RefreshCw class="h-3.5 w-3.5" />
       </button>
-      <button class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-error" title="Clear history" onclick={clearHistory}>
+      <button class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-error" title={$t('rail.clearHistory')} aria-label={$t('rail.clearHistory')} onclick={clearHistory}>
         <Trash2 class="h-3.5 w-3.5" />
       </button>
     </div>
@@ -94,18 +95,18 @@
   <div class="border-b border-border p-2">
     <input
       class="w-full rounded border border-border bg-surface px-2 py-1.5 text-sm outline-none focus:border-accent"
-      placeholder="Search history"
+      placeholder={$t('rail.searchHistory')} aria-label={$t('rail.searchHistory')}
       bind:value={query}
     />
   </div>
 
   <div class="flex-1 overflow-y-auto p-2">
     {#if loading}
-      <p class="p-3 text-sm text-text-muted">Loading...</p>
+      <p class="p-3 text-sm text-text-muted">{$t('common.loading')}</p>
     {:else if error}
       <p class="p-3 text-sm text-error">{error}</p>
     {:else if filteredEntries.length === 0}
-      <p class="p-3 text-sm text-text-muted">No history entries.</p>
+      <p class="p-3 text-sm text-text-muted">{$t('rail.noHistory')}</p>
     {:else}
       {#each filteredEntries as entry (entry.id)}
         <button

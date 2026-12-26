@@ -1,5 +1,6 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity'
+  import { t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
   import {
     ChevronDown,
@@ -452,18 +453,18 @@
 
 <div class="flex h-full flex-col {embedded ? '' : 'bg-bg'}">
   <div class="flex items-center justify-between border-b border-border p-3">
-    <h2 class="text-sm font-medium">Collections</h2>
+    <h2 class="text-sm font-medium">{$t('tree.collections')}</h2>
     <div class="flex gap-1">
       <button
         class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text"
-        title="Import collection"
+        title={$t('tree.import')} aria-label={$t('tree.import')}
         onclick={importCollection}
       >
         <Upload class="h-4 w-4" />
       </button>
       <button
         class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text"
-        title="New collection"
+        title={$t('tree.newCollection')} aria-label={$t('tree.newCollection')}
         onclick={() => startNewCollection(null)}
       >
         <FolderPlus class="h-4 w-4" />
@@ -474,12 +475,12 @@
   {#if showNewCollection}
     <div class="border-b border-border p-2">
       <div class="mb-1 text-xs text-text-muted">
-        {newCollectionParentId ? `New folder in ${collections.find((collection) => collection.id === newCollectionParentId)?.name ?? 'collection'}` : 'New collection'}
+        {#if newCollectionParentId}{$t('tree.newFolderIn')} {collections.find((collection) => collection.id === newCollectionParentId)?.name ?? $t('tree.collection')}{:else}{$t('tree.newCollection')}{/if}
       </div>
       <input
         type="text"
         class="w-full rounded border border-border bg-surface px-2 py-1.5 text-sm outline-none focus:border-accent"
-        placeholder="Name"
+        placeholder={$t('tree.name')} aria-label={$t('tree.name')}
         bind:value={newCollectionName}
         onkeydown={(e) => e.key === 'Enter' && createCollection()}
       />
@@ -491,17 +492,17 @@
   {/if}
   {#if importSummary}
     <div role="status" class="max-h-40 shrink-0 overflow-y-auto break-words border-b border-border px-3 py-2 text-xs">
-      <p class="font-medium">Imported {importSummary.request_count} {importSummary.request_count === 1 ? 'request' : 'requests'} into {importSummary.name}.</p>
+      <p class="font-medium">{$t(importSummary.request_count === 1 ? 'tree.importedOne' : 'tree.importedMany', { count: importSummary.request_count })} {importSummary.name}.</p>
       {#if importSummary.environment}
-        <p class="mt-1 text-text-muted">Variables saved in “{importSummary.environment.name}”.</p>
+        <p class="mt-1 text-text-muted">{$t('tree.variablesSaved')} “{importSummary.environment.name}”.</p>
         <button class="mt-2 text-accent underline" onclick={() => {
           window.dispatchEvent(new CustomEvent('900api:select-environment', { detail: { id: importSummary?.environment?.id } }))
-        }}>Use environment</button>
+        }}>{$t('tree.useEnvironment')}</button>
       {/if}
-      <button class="mt-2 text-text-muted underline" class:ml-2={!!importSummary.environment} onclick={() => (importSummary = null)}>Dismiss</button>
+      <button class="mt-2 text-text-muted underline" class:ml-2={!!importSummary.environment} onclick={() => (importSummary = null)}>{$t('tree.dismiss')}</button>
       {#if importSummary.warnings.length}
         <details class="mt-2">
-          <summary class="cursor-pointer text-warning">Review {importSummary.warnings.length} {importSummary.warnings.length === 1 ? 'warning' : 'warnings'}</summary>
+          <summary class="cursor-pointer text-warning">{$t(importSummary.warnings.length === 1 ? 'tree.reviewOne' : 'tree.reviewMany', { count: importSummary.warnings.length })}</summary>
           <ul class="mt-1 list-disc space-y-1 pl-4">
             {#each importSummary.warnings as warning}
               <li>{warning}</li>
@@ -519,9 +520,9 @@
     ondrop={dropOnRoot}
   >
     {#if loading}
-      <p class="p-4 text-sm text-text-muted">Loading...</p>
+      <p class="p-4 text-sm text-text-muted">{$t('tree.loading')}</p>
     {:else if collections.length === 0}
-      <p class="p-4 text-sm text-text-muted">No collections yet. Create one to get started.</p>
+      <p class="p-4 text-sm text-text-muted">{$t('tree.empty')}</p>
     {:else}
       {#each visibleCollections as col (col.id)}
         <div class="mb-1">
@@ -537,7 +538,7 @@
             ondrop={(event) => dropOnCollection(event, col.id)}
             oncontextmenu={(event) => openCollectionMenu(event, col)}
           >
-            <button onclick={() => toggleExpand(col.id)} class="text-text-muted" title="Expand collection">
+            <button onclick={() => toggleExpand(col.id)} class="text-text-muted" title={$t('tree.expand')} aria-label={$t('tree.expand')}>
               {#if expanded.has(col.id)}
                 <ChevronDown class="h-3.5 w-3.5" />
               {:else}
@@ -548,14 +549,14 @@
             <button
               class="opacity-0 group-hover:opacity-100 text-text-muted hover:text-accent"
               onclick={(event) => { event.stopPropagation(); newRequest(col.id) }}
-              title="New request"
+              title={$t('tree.newRequest')} aria-label={$t('tree.newRequest')}
             >
               <FilePlus class="h-3.5 w-3.5" />
             </button>
             <button
               class="opacity-0 group-hover:opacity-100 text-text-muted hover:text-text"
               onclick={(event) => { event.stopPropagation(); openCollectionMenu(event, col) }}
-              title="Collection actions"
+              title={$t('tree.collectionActions')} aria-label={$t('tree.collectionActions')}
             >
               <MoreHorizontal class="h-3.5 w-3.5" />
             </button>
@@ -580,18 +581,18 @@
                 <button
                   class="opacity-0 group-hover:opacity-100 text-text-muted hover:text-text"
                   onclick={(event) => { event.stopPropagation(); openRequestMenu(event, col.id, req) }}
-                  title="Request actions"
+                  title={$t('tree.requestActions')} aria-label={$t('tree.requestActions')}
                 >
                   <MoreHorizontal class="h-3 w-3" />
                 </button>
               </div>
             {/each}
             {#if requestLoading[col.id]}
-              <p class="py-1 px-8 text-xs text-text-muted">Loading requests...</p>
+              <p class="py-1 px-8 text-xs text-text-muted">{$t('tree.loadingRequests')}</p>
             {:else if requestErrors[col.id]}
-              <button class="py-1 px-8 text-xs text-error" onclick={() => loadRequests(col.id)}>Could not load requests: {requestErrors[col.id]} (retry)</button>
+              <button class="py-1 px-8 text-xs text-error" onclick={() => loadRequests(col.id)}>{$t('tree.loadFailed')}: {requestErrors[col.id]} ({$t('tree.retry')})</button>
             {:else if (requests[col.id] || []).length === 0 && !hasChildren(col.id)}
-              <p class="py-1 pr-2 text-xs text-text-muted" style={`padding-left: ${32 + col.depth * 16}px`}>No requests</p>
+              <p class="py-1 pr-2 text-xs text-text-muted" style={`padding-left: ${32 + col.depth * 16}px`}>{$t('tree.noRequests')}</p>
             {/if}
           {/if}
         </div>
@@ -609,44 +610,44 @@
     {#if contextMenu.type === 'collection'}
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={newRequestFromContext}>
         <FilePlus class="h-3.5 w-3.5" />
-        New request
+        {$t('tree.newRequest')}
       </button>
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={newFolderFromContext}>
         <FolderPlus class="h-3.5 w-3.5" />
-        New folder
+        {$t('tree.newFolder')}
       </button>
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => beginRename(contextMenu)}>
         <Pencil class="h-3.5 w-3.5" />
-        Rename
+        {$t('tree.rename')}
       </button>
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={exportCollectionFromContext}>
         <Download class="h-3.5 w-3.5" />
-        Export 900API JSON
+        {$t('tree.exportJson')}
       </button>
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={exportOpenApiFromContext}>
         <Download class="h-3.5 w-3.5" />
-        Export OpenAPI
+        {$t('tree.exportOpenApi')}
       </button>
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-error hover:bg-surface-hover" onclick={deleteCollectionFromContext}>
         <Trash2 class="h-3.5 w-3.5" />
-        Delete
+        {$t('tree.delete')}
       </button>
     {:else}
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={openRequestFromContext}>
         <FilePlus class="h-3.5 w-3.5" />
-        Open
+        {$t('tree.open')}
       </button>
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={duplicateRequestFromContext}>
         <FilePlus class="h-3.5 w-3.5" />
-        Duplicate
+        {$t('tree.duplicate')}
       </button>
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => beginRename(contextMenu)}>
         <Pencil class="h-3.5 w-3.5" />
-        Rename
+        {$t('tree.rename')}
       </button>
       <button class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-error hover:bg-surface-hover" onclick={deleteRequestFromContext}>
         <Trash2 class="h-3.5 w-3.5" />
-        Delete
+        {$t('tree.delete')}
       </button>
     {/if}
   </div>
@@ -655,15 +656,16 @@
 {#if renameTarget}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" role="button" tabindex="0" onclick={() => (renameTarget = null)} onkeydown={(e) => e.key === 'Escape' && (renameTarget = null)}>
     <div class="w-96 rounded-lg border border-border bg-bg p-5 shadow-xl" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-      <h3 class="mb-3 text-base font-medium">Rename {renameTarget.type === 'collection' ? 'collection' : 'request'}</h3>
+      <h3 class="mb-3 text-base font-medium">{$t(renameTarget.type === 'collection' ? 'tree.renameCollection' : 'tree.renameRequest')}</h3>
       <input
         class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
+        aria-label={$t(renameTarget.type === 'collection' ? 'tree.renameCollection' : 'tree.renameRequest')}
         bind:value={renameValue}
         onkeydown={(event) => event.key === 'Enter' && commitRename()}
       />
       <div class="mt-4 flex justify-end gap-2">
-        <button class="rounded border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:text-text" onclick={() => (renameTarget = null)}>Cancel</button>
-        <button class="rounded bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" onclick={commitRename} disabled={!renameValue.trim()}>Rename</button>
+        <button class="rounded border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:text-text" onclick={() => (renameTarget = null)}>{$t('tree.cancel')}</button>
+        <button class="rounded bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" onclick={commitRename} disabled={!renameValue.trim()}>{$t('tree.rename')}</button>
       </div>
     </div>
   </div>

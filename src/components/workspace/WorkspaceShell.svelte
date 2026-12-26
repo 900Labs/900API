@@ -8,6 +8,8 @@
   import HistoryPanel from './HistoryPanel.svelte'
   import EnvironmentPanel from './EnvironmentPanel.svelte'
 
+  let { onSettings }: { onSettings: () => void } = $props()
+
   type RailTab = 'collections' | 'history' | 'variables'
 
   let railTab = $state<RailTab>('collections')
@@ -44,7 +46,7 @@
 <div class="flex h-full min-h-0 flex-col">
   <div class="relative flex h-12 items-center gap-2 border-b border-border bg-bg px-3">
     <div class="flex items-center gap-1">
-      <button class="rounded-md border border-border bg-surface p-2 text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => (railOpen = !railOpen)} aria-label={railOpen ? 'Hide collections, history and variables' : 'Show collections, history and variables'} aria-expanded={railOpen} aria-controls="workspace-rail" title={railOpen ? 'Hide sidebar' : 'Show sidebar'}>
+      <button class="rounded-md border border-border bg-surface p-2 text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => (railOpen = !railOpen)} aria-label={railOpen ? $t('rail.hideAll') : $t('rail.showAll')} aria-expanded={railOpen} aria-controls="workspace-rail" title={railOpen ? $t('rail.hideSidebar') : $t('rail.showSidebar')}>
         {#if railOpen}<PanelLeftClose class="h-4 w-4" />{:else}<PanelLeftOpen class="h-4 w-4" />{/if}
       </button>
       <button
@@ -52,7 +54,7 @@
         onclick={() => dispatch('new-request')}
       >
         <Plus class="h-4 w-4" />
-        <span>New</span>
+        <span>{$t('rail.new')}</span>
       </button>
       <button class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => dispatch('try-local-request')}>
         {$t('welcome.offline')}
@@ -66,27 +68,27 @@
 
   <div class="flex min-h-0 flex-1">
     <aside id="workspace-rail" class="{railOpen ? 'flex' : 'hidden'} w-52 shrink-0 flex-col border-r lg:w-64 border-border bg-bg">
-      <div class="grid grid-cols-3 border-b border-border">
+      <div class="grid grid-cols-[auto_auto_auto] border-b border-border">
         <button
-          class="flex items-center justify-center gap-1.5 px-2 py-2 text-xs {railTab === 'collections' ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
+          class="flex min-w-0 flex-col items-center justify-center gap-1 px-1 py-2 text-center text-xs break-words {railTab === 'collections' ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
           onclick={() => (railTab = 'collections')}
         >
           <FolderTree class="h-3.5 w-3.5" />
-          <span>Collections</span>
+          <span>{$t('nav.collections')}</span>
         </button>
         <button
-          class="flex items-center justify-center gap-1.5 px-2 py-2 text-xs {railTab === 'history' ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
+          class="flex min-w-0 flex-col items-center justify-center gap-1 px-1 py-2 text-center text-xs break-words {railTab === 'history' ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
           onclick={() => (railTab = 'history')}
         >
           <Clock class="h-3.5 w-3.5" />
-          <span>History</span>
+          <span>{$t('rail.history')}</span>
         </button>
         <button
-          class="flex items-center justify-center gap-1.5 px-2 py-2 text-xs {railTab === 'variables' ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
+          class="flex min-w-0 flex-col items-center justify-center gap-1 px-1 py-2 text-center text-xs break-words {railTab === 'variables' ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
           onclick={() => (railTab = 'variables')}
         >
           <SlidersHorizontal class="h-3.5 w-3.5" />
-          <span>Vars</span>
+          <span>{$t('rail.vars')}</span>
         </button>
       </div>
 
@@ -101,7 +103,7 @@
     </aside>
 
     <section class="min-w-0 flex-1">
-      <RequestBuilder embedded {emptyCollections} onImport={importCollection} />
+      <RequestBuilder {onSettings} embedded {emptyCollections} onImport={importCollection} />
     </section>
   </div>
 </div>

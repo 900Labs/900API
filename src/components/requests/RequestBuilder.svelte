@@ -131,7 +131,7 @@
     scriptExecutionMessage: string | null
   }
 
-  let { embedded = false, emptyCollections = false, onImport = () => {} }: { embedded?: boolean; emptyCollections?: boolean; onImport?: () => void } = $props()
+  let { embedded = false, emptyCollections = false, onImport = () => {}, onSettings }: { embedded?: boolean; emptyCollections?: boolean; onImport?: () => void; onSettings?: () => void } = $props()
   type UploadRow = { id: string; field: string; token?: string; name?: string; size?: number }
   type PickedUpload = { token: string; name: string; size: number }
   const uploads = new SvelteMap<string, UploadRow[]>()
@@ -171,7 +171,7 @@
     invalidatePicker()
     const generation = pickerGeneration
     if (!rowId && activeUploads.length >= (mode === 'binary' ? 1 : 8)) {
-      uploadMessage = 'You can attach up to 8 files (one for binary).'
+      uploadMessage = $t('rest.uploadLimit')
       return
     }
     uploadMessage = null
@@ -187,7 +187,7 @@
       const size = activeUploads.reduce((total, row) => total + (row.id === rowId ? 0 : row.size ?? 0), 0) + file.size
       if (size > maxUploadBytes) {
         releaseUpload(file.token)
-        uploadMessage = 'Files must total no more than 16 MiB. Choose a smaller file or remove one.'
+        uploadMessage = $t('rest.uploadSize')
         return
       }
       const row = { id: rowId ?? newId(), field: previous?.field ?? '', ...file }
@@ -198,7 +198,7 @@
       markDirty()
     } catch (e) {
       if (generation === pickerGeneration && tabId === activeRequestTabId) {
-        uploadMessage = `Could not choose file. ${String(e)}`
+        uploadMessage = `${$t('rest.chooseFileError')} ${String(e)}`
       }
     } finally {
       if (pendingPicker?.tabId === tabId && pendingPicker.generation === generation) pendingPicker = null
@@ -215,8 +215,8 @@
     if (!activeUploads.length && bodyType !== 'binary') return false
     configTab = 'body'
     uploadMessage = bodyType === 'binary'
-      ? 'Choose another body type before saving or generating code. Binary files stay in this session.'
-      : 'Remove the file attachments before saving or generating code. Files stay in this session.'
+      ? $t('rest.binarySaveGuard')
+      : $t('rest.fileSaveGuard')
     return true
   }
 
@@ -224,17 +224,8 @@
   let requestUrlInput = $state<HTMLInputElement>()
   let sendButton = $state<HTMLButtonElement>()
 
-  const responseTabs: { value: ResponseTab; label: string }[] = [
-    { value: 'body', label: 'Body' },
-    { value: 'headers', label: 'Headers' },
-    { value: 'examples', label: 'Examples' },
-    { value: 'compare', label: 'Compare' },
-  ]
-  const responseBodyModes: { value: ResponseBodyMode; label: string }[] = [
-    { value: 'formatted', label: 'Formatted' },
-    { value: 'raw', label: 'Raw' },
-    { value: 'preview', label: 'Preview' },
-  ]
+  const responseTabs: ResponseTab[] = ['body', 'headers', 'examples', 'compare']
+  const responseBodyModes: ResponseBodyMode[] = ['formatted', 'raw', 'preview']
   const codeLanguages: { value: CodeLanguage; label: string }[] = [
     { value: 'curl', label: 'cURL' },
     { value: 'fetch', label: 'JavaScript fetch' },
@@ -366,6 +357,7 @@
   let showSaveDialog = $state(false)
   let saveDialog = $state<HTMLDialogElement>()
   let saveName = $state(initialDraft.name)
+  let dialogName = $state('')
   let saveCollectionId = $state('')
   let newCollectionName = $state('')
   let savingRequest = $state(false)
@@ -671,7 +663,7 @@
       ...snapshotCurrentDraft(),
       tabId: newId(),
       requestId: null,
-      name: `${saveName || 'Untitled Request'} Copy`,
+      name: `${saveName || $t('save.untitled')} Copy`,
       dirty: true,
       response: null,
       responseBodyMode,
@@ -729,9 +721,9 @@
 
   function tabTitle(tab: RequestDraft): string {
     if (tab.tabId === activeRequestTabId) {
-      return saveName.trim() || shortUrl(url) || 'Untitled Request'
+      return saveName.trim() || shortUrl(url) || $t('save.untitled')
     }
-    return tab.name.trim() || shortUrl(tab.url) || 'Untitled Request'
+    return tab.name.trim() || shortUrl(tab.url) || $t('save.untitled')
   }
 
   function tabMethod(tab: RequestDraft): HttpMethod {
@@ -886,9 +878,9 @@
     const tabId = activeRequestTabId
     const rows = activeUploads
     if (pendingPicker?.tabId === tabId) { configTab = 'body'; return }
-    if (bodyType === 'binary' && !rows.length) uploadMessage = 'Add a file before sending a binary body.'
-    else if (rows.some((row) => !row.token)) uploadMessage = 'Reattach every file before sending, or remove its placeholder.'
-    else if (bodyType === 'form_data' && rows.some((row) => !row.field.trim())) uploadMessage = 'Enter a field name for every file.'
+    if (bodyType === 'binary' && !rows.length) uploadMessage = $t('rest.addBinaryFirst')
+    else if (rows.some((row) => !row.token)) uploadMessage = $t('rest.reattachAll')
+    else if (bodyType === 'form_data' && rows.some((row) => !row.field.trim())) uploadMessage = $t('rest.fileFieldRequired')
     else uploadMessage = null
     if (uploadMessage) {
       configTab = 'body'
@@ -1040,7 +1032,7 @@
   function copyResponse() {
     if (!response) return
     navigator.clipboard.writeText(response.body).catch((e) => console.error('[900api] clipboard write failed:', e))
-    responseActionMessage = 'Response body copied.'
+    responseActionMessage = $t('rest.copied')
   }
 
   function responseFileExtension(): string {
@@ -1062,7 +1054,7 @@
         content: response.body,
       })
       if (!path) return
-      responseActionMessage = 'Response body exported.'
+      responseActionMessage = $t('rest.exported')
     } catch (e) {
       responseActionMessage = String(e)
     }
@@ -1072,7 +1064,7 @@
     responseActionMessage = null
     if (!response) return
     if (!currentRequestId) {
-      responseActionMessage = 'Save the request to a collection before saving response examples.'
+      responseActionMessage = $t('rest.saveBeforeExamples')
       return
     }
     responseExampleName = `${response.status} ${response.status_text || 'Response'}`
@@ -1132,7 +1124,7 @@
       responseCompareExampleId = saved.id
       responseTab = 'examples'
       showSaveExampleDialog = false
-      responseActionMessage = 'Response example saved.'
+      responseActionMessage = $t('rest.exampleSaved')
     } catch (e) {
       if (current()) responseExamplesError = String(e)
     }
@@ -1892,11 +1884,11 @@
       error = `${$t('save.loadCollectionsError')} ${String(e)}`
       return
     }
-    if (activeRequestTabId !== originId || discardDialog.open) return
+    if (activeRequestTabId !== originId || discardDialog.open || showSaveDialog || savingRequest) return
     saveCollectionId = collections.find((collection) => collection.id === currentCollectionId)?.id ?? collections[0]?.id ?? ''
     newCollectionName = collections.length === 0 && url === '900api://local-example/hello' ? $t('save.gettingStarted') : ''
     saveError = null
-    if (!saveName.trim()) saveName = `${method} ${url}`
+    dialogName = saveName.trim() ? saveName : `${method} ${url}`
     showSaveDialog = true
     await tick()
     saveDialog?.showModal()
@@ -1915,7 +1907,8 @@
 
   async function saveRequest() {
     if (guardApiKeyLocation() || guardUploadExport()) return
-    if (savingRequest || !saveName.trim() || (!saveCollectionId && !newCollectionName.trim())) return
+    const targetName = (showSaveDialog ? dialogName : saveName).trim()
+    if (savingRequest || !targetName || (!saveCollectionId && !newCollectionName.trim())) return
     savingRequest = true
     saveError = null
     const originId = activeRequestTabId
@@ -1924,7 +1917,7 @@
     let targetCollectionId = saveCollectionId
     let savedId = draft.requestId
     const payload = {
-      name: draft.name.trim(), method: draft.method, url: draft.url,
+      name: targetName, method: draft.method, url: draft.url,
       headers: JSON.stringify(draft.headers), params: JSON.stringify(draft.params),
       bodyType: draft.bodyType, body: draft.body, authType: draft.authType,
       authConfig: JSON.stringify(buildAuthConfig()), preRequestScript: draft.preRequestScript,
@@ -1949,9 +1942,11 @@
       if (index !== -1) {
         const current = requestTabs[index]
         const unchanged = JSON.stringify(restDraftFields({ ...current, configTab: draft.configTab })) === savedSnapshot
-        requestTabs[index] = { ...current, requestId: savedId, collectionId: targetCollectionId, dirty: unchanged ? false : current.dirty }
+        const name = current.name === draft.name ? targetName : current.name
+        requestTabs[index] = { ...current, name, requestId: savedId, collectionId: targetCollectionId, dirty: unchanged ? false : current.dirty }
         requestTabs = requestTabs
         if (activeRequestTabId === originId) {
+          saveName = name
           currentRequestId = savedId
           currentCollectionId = targetCollectionId
           if (unchanged) currentDirty = false
@@ -2172,18 +2167,18 @@
   }}
   class="m-auto w-96 max-w-[calc(100%-2rem)] rounded-lg border border-border bg-bg p-6 text-text shadow-xl backdrop:bg-black/50"
 >
-  <h2 id="discard-request-title" class="text-lg font-semibold">Discard unsaved changes?</h2>
+  <h2 id="discard-request-title" class="text-lg font-semibold">{$t('rest.discardTitle')}</h2>
   <p id="discard-request-description" class="mt-2 text-sm text-text-muted">
-    Closing {pendingDiscard ? tabTitle(pendingDiscard) : 'this tab'} will discard its unsaved changes.
+    {$t('rest.discardDetail')} {pendingDiscard ? tabTitle(pendingDiscard) : ''}
   </p>
   <div class="mt-5 flex justify-end gap-2">
-    <button class="rounded-md border border-border bg-surface px-4 py-2 text-sm" onclick={() => discardDialog.close()}>Keep editing</button>
-    <button class="rounded-md bg-error px-4 py-2 text-sm font-medium text-white" onclick={discardRequestTab}>Discard changes</button>
+    <button class="rounded-md border border-border bg-surface px-4 py-2 text-sm" onclick={() => discardDialog.close()}>{$t('rest.keepEditing')}</button>
+    <button class="rounded-md bg-error px-4 py-2 text-sm font-medium text-white" onclick={discardRequestTab}>{$t('rest.discard')}</button>
   </div>
 </dialog>
 
 {#if embedded && emptyCollections && !welcomeDismissed && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty}
-  <Welcome onOffline={openLocalExample} {onImport} onNew={startFirstRequest} />
+  <Welcome {onSettings} onOffline={openLocalExample} {onImport} onNew={startFirstRequest} />
 {:else}
 <div class="flex h-full min-h-0 flex-col {embedded ? '' : 'bg-bg'}">
   <datalist id="env-variable-suggestions">
@@ -2202,19 +2197,19 @@
             <span class="text-accent">*</span>
           {/if}
         </button>
-        <button class="rounded p-1 text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => closeRequestTab(tab.tabId)} title="Close tab">
+        <button class="rounded p-1 text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => closeRequestTab(tab.tabId)} aria-label={$t('rest.closeTab')} title={$t('rest.closeTab')}>
           <X class="h-3.5 w-3.5" />
         </button>
       </div>
     {/each}
-    <button class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text" title="New request" onclick={() => newRequestTab()}>
+    <button class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-text" title={$t('rest.newRequest')} aria-label={$t('rest.newRequest')} onclick={() => newRequestTab()}>
       <Plus class="h-4 w-4" />
     </button>
   </div>
 
-  <div class="flex items-center gap-2 border-b border-border p-3">
+  <div class="flex flex-wrap items-center gap-2 border-b border-border p-3">
     <select
-      class="rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium {methodColors[method]}"
+      class="min-h-9 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium {methodColors[method]}" aria-label={$t('rest.method')}
       bind:value={method}
       onchange={markDirty}
     >
@@ -2224,8 +2219,8 @@
     </select>
     <input
       type="text"
-      class="min-w-0 flex-1 rounded-md border border-border bg-surface px-3 py-2 text-sm font-mono outline-none focus:border-accent"
-      placeholder="https://api.example.com/endpoint"
+      class="min-w-40 flex-1 rounded-md border border-border bg-surface px-3 py-2 text-xs lg:text-sm font-mono outline-none focus:border-accent"
+      placeholder="https://api.example.com/endpoint" aria-label="URL"
       bind:this={requestUrlInput}
       bind:value={url}
       list="env-variable-suggestions"
@@ -2256,7 +2251,7 @@
     </button>
   </div>
 
-  <div class="flex items-center gap-2 border-b border-border px-3 py-1">
+  <div class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1">
     <span class="text-xs text-text-muted">{$t('save.name')}</span>
     <input
       type="text"
@@ -2266,17 +2261,17 @@
       aria-label={$t('save.requestName')}
       placeholder={$t('save.requestName')}
     />
-    {#if url === '900api://local-example/hello'}<span class="text-xs text-text-muted">{$t('welcome.sendHint')}</span>{/if}
-    <div class="ml-auto flex shrink-0 items-center">
-      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={openImportCurlDialog} title="Import cURL">
+    {#if url === '900api://local-example/hello' && !response}<span class="text-xs text-text-muted">{$t('welcome.sendHint')}</span>{/if}
+    <div class="ml-auto flex flex-wrap items-center">
+      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={openImportCurlDialog} title={$t('menu.importCurl')}>
         <Upload class="h-3.5 w-3.5" />
-        Import
+        {$t('rest.import')}
       </button>
-      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={openCodeDialog} title="Generate code snippets">
+      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={openCodeDialog} title={$t('menu.codeSnippet')}>
         <Code2 class="h-3.5 w-3.5" />
-        Code
+        {$t('rest.code')}
       </button>
-      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={copyCurl} title="Copy cURL">
+      <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={copyCurl} title={$t('rest.copyCurl')}>
         <FileCode2 class="h-3.5 w-3.5" />
         cURL
       </button>
@@ -2293,9 +2288,10 @@
     {#each configTabs as tab (tab)}
       <button
         class="px-4 py-2 text-sm transition-colors {configTab === tab ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
+        aria-label={$t(`rest.${tab}`)}
         onclick={() => (configTab = tab as typeof configTab)}
       >
-        {tab.charAt(0).toUpperCase() + tab.slice(1)}
+        {$t(`rest.${tab}`)}
         {#if tab === 'params' && params.filter((p) => p.key.trim()).length > 0}
           <span class="ml-1 rounded bg-surface-hover px-1.5 text-xs">{params.filter((p) => p.key.trim()).length}</span>
         {/if}
@@ -2306,10 +2302,10 @@
           <span class="ml-1 rounded bg-surface-hover px-1.5 text-xs">{authType}</span>
         {/if}
         {#if tab === 'scripts' && (preRequestScript.trim() || testScript.trim())}
-          <span class="ml-1 rounded bg-surface-hover px-1.5 text-xs">on</span>
+          <span class="ml-1 rounded bg-surface-hover px-1.5 text-xs">{$t('rest.on')}</span>
         {/if}
         {#if tab === 'settings' && (settingsUseCookieJar || !settingsFollowRedirects || !settingsVerifySsl || settingsProxyUrl.trim() || settingsTimeoutMs !== 120000)}
-          <span class="ml-1 rounded bg-surface-hover px-1.5 text-xs">custom</span>
+          <span class="ml-1 rounded bg-surface-hover px-1.5 text-xs">{$t('rest.custom')}</span>
         {/if}
       </button>
     {/each}
@@ -2336,22 +2332,22 @@
               <input
                 type="text"
                 class="flex-1 rounded border border-border bg-surface px-2 py-1.5 text-sm font-mono outline-none focus:border-accent"
-                placeholder="key"
+                placeholder={$t('rest.key')}
                 bind:value={param.key}
                 oninput={markDirty}
               />
               <input
                 type="text"
                 class="flex-1 rounded border border-border bg-surface px-2 py-1.5 text-sm font-mono outline-none focus:border-accent"
-                placeholder="value"
+                placeholder={$t('rest.value')}
                 bind:value={param.value}
                 list="env-variable-suggestions"
                 oninput={markDirty}
               />
-              <button class="text-text-muted hover:text-error" onclick={() => removeParam(i)}>x</button>
+              <button class="text-text-muted hover:text-error" aria-label={$t('rest.removeParam')} onclick={() => removeParam(i)}>x</button>
             </div>
           {/each}
-          <button class="text-sm text-accent hover:text-accent-hover" onclick={addParam}>+ Add Param</button>
+          <button class="text-sm text-accent hover:text-accent-hover" onclick={addParam}>{$t('rest.addParam')}</button>
         </div>
       {:else if configTab === 'headers'}
         <div class="space-y-2">
@@ -2361,27 +2357,27 @@
               <input
                 type="text"
                 class="flex-1 rounded border border-border bg-surface px-2 py-1.5 text-sm font-mono outline-none focus:border-accent"
-                placeholder="Header name"
+                placeholder={$t('rest.headerName')}
                 bind:value={header.key}
                 oninput={markDirty}
               />
               <input
                 type="text"
                 class="flex-1 rounded border border-border bg-surface px-2 py-1.5 text-sm font-mono outline-none focus:border-accent"
-                placeholder="Value"
+                placeholder={$t('rest.value')}
                 bind:value={header.value}
                 list="env-variable-suggestions"
                 oninput={markDirty}
               />
-              <button class="text-text-muted hover:text-error" onclick={() => removeHeader(i)}>x</button>
+              <button class="text-text-muted hover:text-error" aria-label={$t('rest.removeHeader')} onclick={() => removeHeader(i)}>x</button>
             </div>
           {/each}
-          <button class="text-sm text-accent hover:text-accent-hover" onclick={addHeader}>+ Add Header</button>
+          <button class="text-sm text-accent hover:text-accent-hover" onclick={addHeader}>{$t('rest.addHeader')}</button>
         </div>
       {:else if configTab === 'body'}
         <div class="space-y-3">
           {#if pendingPicker?.tabId === activeRequestTabId}
-            <p role="status" class="text-xs text-text-muted">Waiting for file selection to finish...</p>
+            <p role="status" class="text-xs text-text-muted">{$t('rest.waitingFile')}</p>
           {/if}
           <div class="flex flex-wrap gap-2">
             {#each bodyTypes as bt (bt)}
@@ -2403,27 +2399,27 @@
                   <input
                     type="text"
                     class="flex-1 rounded border border-border bg-surface px-2 py-1.5 text-sm font-mono outline-none focus:border-accent"
-                    placeholder="Field name"
+                    placeholder={$t('rest.fieldName')}
                     bind:value={field.key}
                     oninput={syncBodyFields}
                   />
                   <input
                     type="text"
                     class="flex-1 rounded border border-border bg-surface px-2 py-1.5 text-sm font-mono outline-none focus:border-accent"
-                    placeholder="Value"
+                    placeholder={$t('rest.value')}
                     bind:value={field.value}
                     list="env-variable-suggestions"
                     oninput={syncBodyFields}
                   />
-                  <button class="text-text-muted hover:text-error" aria-label="Remove body field" title="Remove body field" onclick={() => removeBodyField(i)}>x</button>
+                  <button class="text-text-muted hover:text-error" aria-label={$t('rest.removeField')} title={$t('rest.removeField')} onclick={() => removeBodyField(i)}>x</button>
                 </div>
               {/each}
-              <button class="text-sm text-accent hover:text-accent-hover" onclick={addBodyField}>+ Add Field</button>
+              <button class="text-sm text-accent hover:text-accent-hover" onclick={addBodyField}>{$t('rest.addField')}</button>
             </div>
           {:else if bodyType !== 'none' && bodyType !== 'binary'}
             <textarea
               class="h-64 w-full rounded border border-border bg-surface p-3 font-mono text-sm outline-none focus:border-accent"
-              placeholder={bodyType === 'json' ? '{\n  "key": "value"\n}' : 'Enter body content...'}
+              placeholder={bodyType === 'json' ? '{\n  "key": "value"\n}' : $t('rest.bodyPlaceholder')}
               bind:value={body}
               oninput={markDirty}
             ></textarea>
@@ -2433,17 +2429,17 @@
               {#each activeUploads as file (file.id)}
                 <div class="flex flex-wrap items-center gap-2 rounded border border-border p-2 text-sm">
                   {#if bodyType === 'form_data'}
-                    <input class="min-w-32 flex-1 rounded border border-border bg-surface px-2 py-1" aria-label="File field name" placeholder="File field name" value={file.field} oninput={(event) => renameFileField(file.id, event.currentTarget.value)} />
+                    <input class="min-w-32 flex-1 rounded border border-border bg-surface px-2 py-1" aria-label={$t('rest.fileField')} placeholder={$t('rest.fileField')} value={file.field} oninput={(event) => renameFileField(file.id, event.currentTarget.value)} />
                   {/if}
-                  <span class="min-w-0 flex-1 truncate" title={file.name}>{file.name ? `${file.name} (${formatSize(file.size ?? 0)})` : 'File needs reattachment'}</span>
-                  <button class="text-accent disabled:opacity-50" disabled={loading} onclick={() => pickUpload(file.id)}>{file.token ? 'Replace' : 'Reattach'}</button>
-                  <button class="text-error disabled:opacity-50" disabled={loading} onclick={() => removeUpload(file.id)}>Remove</button>
+                  <span class="min-w-0 flex-1 truncate" title={file.name}>{file.name ? `${file.name} (${formatSize(file.size ?? 0)})` : $t('rest.reattachNeeded')}</span>
+                  <button class="text-accent disabled:opacity-50" disabled={loading} onclick={() => pickUpload(file.id)}>{file.token ? $t('rest.replace') : $t('rest.reattach')}</button>
+                  <button class="text-error disabled:opacity-50" disabled={loading} onclick={() => removeUpload(file.id)}>{$t('rest.remove')}</button>
                 </div>
               {/each}
               {#if activeUploads.length < (bodyType === 'binary' ? 1 : 8)}
-                <button class="rounded border border-border bg-surface px-2 py-1 text-xs text-accent hover:bg-surface-hover disabled:opacity-50" disabled={loading} onclick={() => pickUpload()}>Add file</button>
+                <button class="rounded border border-border bg-surface px-2 py-1 text-xs text-accent hover:bg-surface-hover disabled:opacity-50" disabled={loading} onclick={() => pickUpload()}>{$t('rest.addFile')}</button>
               {/if}
-              <p class="text-xs text-text-muted">{bodyType === 'binary' ? 'One file up to 16 MiB.' : 'Up to 8 files, 16 MiB total.'} Choose files again after restart. Uploads skip history.</p>
+              <p class="text-xs text-text-muted">{bodyType === 'binary' ? $t('rest.binaryHelp') : $t('rest.formHelp')}</p>
             </div>
           {/if}
         </div>
@@ -2623,37 +2619,38 @@
             <span class="max-w-72 truncate rounded border border-border bg-surface px-2 py-1 font-mono text-xs text-text-muted">{contentTypeHeader()}</span>
           {/if}
           <div class="ml-auto flex flex-wrap items-center gap-1">
-            <button class="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text" onclick={copyResponse} title="Copy raw response body">
+            <button class="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text" onclick={copyResponse} aria-label={$t('rest.copy')} title={$t('rest.copyRaw')}>
               <Copy class="h-3.5 w-3.5" />
-              Copy
+              {$t('rest.copy')}
             </button>
-            <button class="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text" onclick={downloadResponse} title="Export response body">
+            <button class="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text" onclick={downloadResponse} aria-label={$t('rest.export')} title={$t('rest.exportResponse')}>
               <Download class="h-3.5 w-3.5" />
-              Export
+              {$t('rest.export')}
             </button>
-            <button class="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text" onclick={openSaveExampleDialog} title="Save response example">
+            <button class="flex items-center gap-1 rounded px-2 py-1.5 text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text" onclick={openSaveExampleDialog} aria-label={$t('rest.example')} title={$t('rest.saveExample')}>
               <ListChecks class="h-3.5 w-3.5" />
-              Example
+              {$t('rest.example')}
             </button>
           </div>
         </div>
         {#if responseActionMessage}
-          <div class="border-b border-border bg-surface px-4 py-2 text-xs {responseActionMessage.startsWith('Response') ? 'text-success' : 'text-warning'}">{responseActionMessage}</div>
+          <div class="border-b border-border bg-surface px-4 py-2 text-xs {[ $t('rest.copied'), $t('rest.exported'), $t('rest.exampleSaved') ].includes(responseActionMessage) ? 'text-success' : 'text-warning'}">{responseActionMessage}</div>
         {/if}
         {#if scriptExecutionMessage}
           <div class="border-b border-border bg-success/10 px-4 py-2 text-xs text-success">{scriptExecutionMessage}</div>
         {/if}
-        <div class="flex border-b border-border px-3">
-          {#each responseTabs as tab (tab.value)}
+        <div class="flex overflow-x-auto border-b border-border px-3">
+          {#each responseTabs as tab (tab)}
             <button
-              class="px-4 py-2 text-sm transition-colors {responseTab === tab.value ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
-              onclick={() => showResponseTab(tab.value)}
+              class="px-4 py-2 text-sm transition-colors {responseTab === tab ? 'border-b-2 border-accent text-text' : 'text-text-muted hover:text-text'}"
+              aria-label={$t(tab === 'headers' ? 'rest.responseHeaders' : `rest.${tab}`)}
+              onclick={() => showResponseTab(tab)}
             >
-              {tab.label}
-              {#if tab.value === 'examples' && responseExamples.length > 0}
+              {$t(tab === 'headers' ? 'rest.responseHeaders' : `rest.${tab}`)}
+              {#if tab === 'examples' && responseExamples.length > 0}
                 <span class="ml-1 rounded bg-surface-hover px-1.5 text-xs">{responseExamples.length}</span>
               {/if}
-              {#if tab.value === 'compare' && responseExamples.length > 0}
+              {#if tab === 'compare' && responseExamples.length > 0}
                 <span class="ml-1 rounded bg-surface-hover px-1.5 text-xs">{responseExamples.length}</span>
               {/if}
             </button>
@@ -2664,19 +2661,20 @@
         {#if responseTab === 'body'}
           <div class="mb-3 flex flex-wrap items-center gap-2">
             <div class="flex rounded border border-border bg-bg p-0.5">
-              {#each responseBodyModes as mode (mode.value)}
+              {#each responseBodyModes as mode (mode)}
                 <button
-                  class="flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors {responseBodyMode === mode.value ? 'bg-surface-hover text-text' : 'text-text-muted hover:text-text'}"
-                  onclick={() => { responseBodyMode = mode.value; persistActiveDraft() }}
-                  disabled={mode.value === 'preview' && !responseCanPreview()}
-                  title={mode.value === 'preview' && !responseCanPreview() ? 'Preview is available for HTML responses' : mode.label}
+                  class="flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors {responseBodyMode === mode ? 'bg-surface-hover text-text' : 'text-text-muted hover:text-text'}"
+                  aria-label={$t(`rest.${mode}`)}
+                  onclick={() => { responseBodyMode = mode; persistActiveDraft() }}
+                  disabled={mode === 'preview' && !responseCanPreview()}
+                  title={mode === 'preview' && !responseCanPreview() ? $t('rest.previewHelp') : $t(`rest.${mode}`)}
                 >
-                  {#if mode.value === 'preview'}
+                  {#if mode === 'preview'}
                     <Eye class="h-3.5 w-3.5" />
                   {:else}
                     <FileText class="h-3.5 w-3.5" />
                   {/if}
-                  {mode.label}
+                  {$t(`rest.${mode}`)}
                 </button>
               {/each}
             </div>
@@ -2685,15 +2683,16 @@
                 <Search class="h-4 w-4 text-text-muted" />
                 <input
                   class="min-w-0 flex-1 rounded border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
-                  placeholder="Search response body"
+                  aria-label={$t('rest.searchResponse')}
+                  placeholder={$t('rest.searchResponse')}
                   bind:value={responseSearch}
                 />
-                <span class="w-20 text-right text-xs text-text-muted">{responseMatchCount()} matches</span>
+                <span class="min-w-20 text-right text-xs text-text-muted">{$t('rest.matches', { count: responseMatchCount() })}</span>
               </div>
             {/if}
           </div>
           {#if responseBodyMode === 'preview' && responseCanPreview()}
-            <iframe class="h-64 w-full rounded border border-border bg-white" title="Response preview" sandbox="" srcdoc={response.body}></iframe>
+            <iframe class="h-64 w-full rounded border border-border bg-white" title={$t('rest.preview')} sandbox="" srcdoc={response.body}></iframe>
           {:else}
             <pre class="whitespace-pre-wrap font-mono text-sm">{#each responseBodyParts() as part, index (index)}<span class={part.match ? 'rounded bg-warning/30 text-warning' : ''}>{part.text}</span>{/each}</pre>
           {/if}
@@ -2709,7 +2708,7 @@
         {:else if responseTab === 'examples'}
           <div class="space-y-3">
             {#if !currentRequestId}
-              <p class="rounded border border-border bg-bg p-3 text-sm text-text-muted">Save this request to a collection before attaching response examples.</p>
+              <p class="rounded border border-border bg-bg p-3 text-sm text-text-muted">{$t('rest.saveBeforeExamples')}</p>
             {:else if responseExamplesLoading}
               <div class="flex items-center gap-2 text-sm text-text-muted">
                 <LoaderCircle class="h-4 w-4 animate-spin" />
@@ -2717,14 +2716,14 @@
               </div>
             {:else}
               <div class="flex items-center justify-between gap-3">
-                <div class="text-sm text-text-muted">{responseExamples.length} saved example{responseExamples.length === 1 ? '' : 's'}</div>
-                <button class="rounded border border-border bg-bg px-3 py-1.5 text-xs text-text-muted hover:text-text" onclick={loadResponseExamples}>Refresh</button>
+                <div class="text-sm text-text-muted">{$t('rest.savedExamples', { count: responseExamples.length })}</div>
+                <button class="rounded border border-border bg-bg px-3 py-1.5 text-xs text-text-muted hover:text-text" onclick={loadResponseExamples}>{$t('common.refresh')}</button>
               </div>
               {#if responseExamplesError}
                 <p class="rounded border border-error/30 bg-error/10 p-2 text-sm text-error">{responseExamplesError}</p>
               {/if}
               {#if responseExamples.length === 0}
-                <p class="rounded border border-border bg-bg p-3 text-sm text-text-muted">Save a response example to document expected payloads or compare later responses.</p>
+                <p class="rounded border border-border bg-bg p-3 text-sm text-text-muted">{$t('rest.emptyExamples')}</p>
               {:else}
                 <div class="grid gap-2">
                   {#each responseExamples as example (example.id)}
@@ -2738,8 +2737,8 @@
                           </div>
                           <div class="mt-1 text-xs text-text-muted">{exampleSummary(example)}</div>
                         </div>
-                        <button class="rounded px-2 py-1 text-xs text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => loadExampleAsResponse(example)}>Load</button>
-                        <button class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-error" onclick={() => deleteResponseExample(example.id)} title="Delete example">
+                        <button class="rounded px-2 py-1 text-xs text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => loadExampleAsResponse(example)}>{$t('rest.load')}</button>
+                        <button class="rounded p-1.5 text-text-muted hover:bg-surface-hover hover:text-error" onclick={() => deleteResponseExample(example.id)} title={$t('rest.deleteExample')}>
                           <Trash2 class="h-3.5 w-3.5" />
                         </button>
                       </div>
@@ -2752,14 +2751,14 @@
         {:else}
           <div class="space-y-3">
             {#if !currentRequestId}
-              <p class="rounded border border-border bg-bg p-3 text-sm text-text-muted">Save this request to a collection before comparing against saved response examples.</p>
+              <p class="rounded border border-border bg-bg p-3 text-sm text-text-muted">{$t('rest.saveBeforeCompare')}</p>
             {:else if responseExamplesLoading}
               <div class="flex items-center gap-2 text-sm text-text-muted">
                 <LoaderCircle class="h-4 w-4 animate-spin" />
                 Loading examples
               </div>
             {:else if responseExamples.length === 0}
-              <p class="rounded border border-border bg-bg p-3 text-sm text-text-muted">Save a response example first, then compare later responses against it.</p>
+              <p class="rounded border border-border bg-bg p-3 text-sm text-text-muted">{$t('rest.emptyCompare')}</p>
             {:else}
               {@const compareExample = selectedCompareExample()}
               {#if compareExample}
@@ -2768,52 +2767,52 @@
               {@const bodyRows = compareBodyRows(compareExample)}
               <div class="flex flex-wrap items-center gap-2">
                 <label class="flex min-w-72 flex-1 items-center gap-2 text-sm text-text-muted">
-                  <span>Expected</span>
+                  <span>{$t('rest.expected')}</span>
                   <select class="min-w-0 flex-1 rounded border border-border bg-bg px-2 py-1.5 text-sm text-text outline-none focus:border-accent" bind:value={responseCompareExampleId} onchange={persistActiveDraft}>
                     {#each responseExamples as example (example.id)}
                       <option value={example.id}>{example.name} · {example.status} {example.status_text}</option>
                     {/each}
                   </select>
                 </label>
-                <button class="rounded border border-border bg-bg px-3 py-1.5 text-xs text-text-muted hover:text-text" onclick={loadResponseExamples}>Refresh</button>
+                <button class="rounded border border-border bg-bg px-3 py-1.5 text-xs text-text-muted hover:text-text" onclick={loadResponseExamples}>{$t('common.refresh')}</button>
               </div>
 
               <div class="grid gap-2 md:grid-cols-4">
                 <div class="rounded border border-border bg-bg p-3">
-                  <div class="text-xs text-text-muted">Status</div>
+                  <div class="text-xs text-text-muted">{$t('request.status')}</div>
                   <div class="mt-1 text-sm font-medium {summary.statusMatches ? 'text-success' : 'text-error'}">
-                    {summary.statusMatches ? 'Matches' : `${compareExample.status} expected, ${response.status} current`}
+                    {summary.statusMatches ? $t('rest.matchesLabel') : `${$t('rest.expected')}: ${compareExample.status}, ${$t('rest.current')}: ${response.status}`}
                   </div>
                 </div>
                 <div class="rounded border border-border bg-bg p-3">
-                  <div class="text-xs text-text-muted">Body</div>
+                  <div class="text-xs text-text-muted">{$t('request.body')}</div>
                   <div class="mt-1 text-sm font-medium {summary.bodyMatches ? 'text-success' : 'text-warning'}">
-                    {summary.bodyMatches ? 'Matches' : `${summary.bodyDiffs}${summary.bodyDiffs >= 200 ? '+' : ''} changed line${summary.bodyDiffs === 1 ? '' : 's'}`}
+                    {summary.bodyMatches ? $t('rest.matchesLabel') : `${$t('rest.changedLines', { count: summary.bodyDiffs })}${summary.bodyDiffs >= 200 ? '+' : ''}`}
                   </div>
                 </div>
                 <div class="rounded border border-border bg-bg p-3">
-                  <div class="text-xs text-text-muted">Headers</div>
+                  <div class="text-xs text-text-muted">{$t('request.headers')}</div>
                   <div class="mt-1 text-sm font-medium {summary.headerDiffs === 0 ? 'text-success' : 'text-warning'}">
-                    {summary.headerDiffs === 0 ? 'Matches' : `${summary.headerDiffs} difference${summary.headerDiffs === 1 ? '' : 's'}`}
+                    {summary.headerDiffs === 0 ? $t('rest.matchesLabel') : $t('rest.differences', { count: summary.headerDiffs })}
                   </div>
                 </div>
                 <div class="rounded border border-border bg-bg p-3">
-                  <div class="text-xs text-text-muted">Size</div>
+                  <div class="text-xs text-text-muted">{$t('request.size')}</div>
                   <div class="mt-1 text-sm font-medium {summary.sizeDelta === 0 ? 'text-success' : 'text-text'}">
-                    {summary.sizeDelta === 0 ? 'Same size' : `${summary.sizeDelta > 0 ? '+' : '-'}${formatSize(Math.abs(summary.sizeDelta))}`}
+                    {summary.sizeDelta === 0 ? $t('rest.sameSize') : `${summary.sizeDelta > 0 ? '+' : '-'}${formatSize(Math.abs(summary.sizeDelta))}`}
                   </div>
                 </div>
               </div>
 
               {#if headerRows.length > 0}
                 <div class="rounded border border-border bg-bg">
-                  <div class="border-b border-border px-3 py-2 text-sm font-medium">Header Differences</div>
+                  <div class="border-b border-border px-3 py-2 text-sm font-medium">{$t('rest.headerDiff')}</div>
                   <div class="divide-y divide-border">
                     {#each headerRows as row (`${row.kind}:${row.key}`)}
                       <div class="grid gap-2 px-3 py-2 text-xs md:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)]">
                         <span class="font-mono text-text-muted">{row.key}</span>
-                        <span class="min-w-0 break-all font-mono text-error">{row.expected || 'missing from expected'}</span>
-                        <span class="min-w-0 break-all font-mono text-success">{row.actual || 'missing from current'}</span>
+                        <span class="min-w-0 break-all font-mono text-error">{row.expected || $t('rest.missingExpected')}</span>
+                        <span class="min-w-0 break-all font-mono text-success">{row.actual || $t('rest.missingCurrent')}</span>
                       </div>
                     {/each}
                   </div>
@@ -2821,21 +2820,21 @@
               {/if}
 
               <div class="rounded border border-border bg-bg">
-                <div class="border-b border-border px-3 py-2 text-sm font-medium">Body Differences</div>
+                <div class="border-b border-border px-3 py-2 text-sm font-medium">{$t('rest.bodyDiff')}</div>
                 {#if bodyRows.length === 0}
-                  <p class="p-3 text-sm text-success">Body matches the saved example after response formatting.</p>
+                  <p class="p-3 text-sm text-success">{$t('rest.bodyMatches')}</p>
                 {:else}
                   <div class="divide-y divide-border">
                     {#each bodyRows as row (`${row.line}:${row.kind}`)}
                       <div class="grid gap-2 px-3 py-2 text-xs md:grid-cols-[4rem_minmax(0,1fr)_minmax(0,1fr)]">
                         <span class="font-mono text-text-muted">L{row.line}</span>
-                        <pre class="min-w-0 whitespace-pre-wrap break-words rounded bg-error/10 p-2 font-mono text-error">{row.expected || 'missing from expected'}</pre>
-                        <pre class="min-w-0 whitespace-pre-wrap break-words rounded bg-success/10 p-2 font-mono text-success">{row.actual || 'missing from current'}</pre>
+                        <pre class="min-w-0 whitespace-pre-wrap break-words rounded bg-error/10 p-2 font-mono text-error">{row.expected || $t('rest.missingExpected')}</pre>
+                        <pre class="min-w-0 whitespace-pre-wrap break-words rounded bg-success/10 p-2 font-mono text-success">{row.actual || $t('rest.missingCurrent')}</pre>
                       </div>
                     {/each}
                   </div>
                   {#if bodyRows.length >= 200}
-                    <p class="border-t border-border px-3 py-2 text-xs text-text-muted">Showing the first 200 changed lines.</p>
+                    <p class="border-t border-border px-3 py-2 text-xs text-text-muted">{$t('rest.firstLines')}</p>
                   {/if}
                 {/if}
               </div>
@@ -2845,7 +2844,7 @@
         {/if}
       </div>
     {:else}
-      <div class="border-t border-border p-4 text-sm text-text-muted">Send a request to view the response.</div>
+      <div class="border-t border-border p-4 text-sm text-text-muted">{$t('rest.emptyResponse')}</div>
     {/if}
   </div>
 </div>
@@ -2868,11 +2867,11 @@
       <fieldset class="space-y-3" disabled={savingRequest}>
         <div>
           <label for="save-name-input" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.name')}</label>
-          <input id="save-name-input" type="text" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveName} oninput={markDirty} placeholder={$t('save.requestName')} />
+          <input id="save-name-input" type="text" class="min-h-9 w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={dialogName} placeholder={$t('save.requestName')} />
         </div>
         <div>
           <label for="save-collection-select" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.collection')}</label>
-          <select id="save-collection-select" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveCollectionId}>
+          <select id="save-collection-select" class="min-h-9 w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveCollectionId}>
             <option value="">{$t('save.createCollection')}</option>
             {#each collectionOptions as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
           </select>
@@ -2880,14 +2879,14 @@
         {#if !saveCollectionId}
           <div>
             <label for="new-collection-name" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.newCollectionName')}</label>
-            <input id="new-collection-name" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={newCollectionName} placeholder={$t('save.collectionName')} />
+            <input id="new-collection-name" class="min-h-9 w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={newCollectionName} placeholder={$t('save.collectionName')} />
           </div>
         {/if}
-        {#if !saveName.trim() || (!saveCollectionId && !newCollectionName.trim())}<p class="text-xs text-text-muted">{$t('save.validation')}</p>{/if}
+        {#if !dialogName.trim() || (!saveCollectionId && !newCollectionName.trim())}<p class="text-xs text-text-muted">{$t('save.validation')}</p>{/if}
         {#if saveError}<p role="alert" class="text-sm text-error">{saveError}</p>{/if}
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" class="rounded-md border border-border bg-surface px-4 py-2 text-sm text-text-muted hover:text-text" onclick={() => saveDialog?.close()}>{$t('common.cancel')}</button>
-          <button type="submit" class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" disabled={savingRequest || !saveName.trim() || (!saveCollectionId && !newCollectionName.trim())}>{currentRequestId ? $t('save.update') : $t('common.save')}</button>
+          <button type="submit" class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" disabled={savingRequest || !dialogName.trim() || (!saveCollectionId && !newCollectionName.trim())}>{currentRequestId ? $t('save.update') : $t('common.save')}</button>
         </div>
       </fieldset>
       {#if savingRequest}<p role="status" class="mt-2 text-sm text-text-muted">{$t('save.pending')}</p>{/if}
@@ -2898,10 +2897,10 @@
 {#if showSaveExampleDialog}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" role="button" tabindex="0" onclick={() => (showSaveExampleDialog = false)} onkeydown={(e) => e.key === 'Escape' && (showSaveExampleDialog = false)}>
     <div class="w-96 rounded-lg border border-border bg-bg p-6 shadow-xl" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-      <h3 class="mb-4 text-lg font-medium">Save Response Example</h3>
+      <h3 class="mb-4 text-lg font-medium">{$t('rest.saveExample')}</h3>
       <div class="space-y-3">
         <div>
-          <label for="response-example-name-input" class="mb-1 block text-xs font-medium text-text-muted">Name</label>
+          <label for="response-example-name-input" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.name')}</label>
           <input id="response-example-name-input" type="text" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={responseExampleName} placeholder="200 OK" />
         </div>
         {#if response}
@@ -2915,10 +2914,10 @@
         {/if}
         <div class="flex justify-end gap-2 pt-2">
           <button class="rounded-md border border-border bg-surface px-4 py-2 text-sm text-text-muted hover:text-text" onclick={() => (showSaveExampleDialog = false)}>
-            Cancel
+            {$t('common.cancel')}
           </button>
           <button class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" onclick={saveResponseExample} disabled={!responseExampleName.trim() || !response}>
-            Save
+            {$t('common.save')}
           </button>
         </div>
       </div>
@@ -2943,7 +2942,7 @@
           Cancel
         </button>
         <button class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" onclick={importCurlCommand} disabled={!curlInput.trim()}>
-          Import
+          {$t('rest.import')}
         </button>
       </div>
     </div>
