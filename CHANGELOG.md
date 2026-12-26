@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+### Added
+
+- Use shared-computer mode to keep new REST drafts, environment selections and test edits temporary, skip new REST and GraphQL history, and bypass the REST cookie jar.
+- Clear the current session and request history with confirmation while keeping saved collections and environments.
+- Attach files to multipart REST forms or send a single binary file with the desktop picker. Uploads skip history and require fresh selections after restart.
+- Recover open REST tabs after restart and confirm before discarding unsaved changes.
+- Save a private workspace backup from Settings and restore collections, folders, requests, saved examples, and environments as copies.
+- Review a Postman import summary and choose whether to activate its new local environment.
+- Cancel a REST request from its tab and send again immediately.
+- Windows x64 offline setup package with the Microsoft Edge WebView2 Evergreen Standalone Installer bundled.
+- A localized REST welcome screen with actions to try the local example, import a collection, or start a request.
+
+### Changed
+
+- Load request groups on expansion and search a compact index on demand. Sending a request no longer reloads all collections when search is closed.
+
+### Fixed
+
+- Reject invalid Postman API key locations until the user corrects them. Keep missing locations compatible with the header default.
+- Keep delayed saved request and example results attached to the right selection. Recover from blocked storage, stale autosaves and out-of-range ordering on restore.
+- Report failed numeric assertions safely for multilingual text. Limit variable expansion, CLI response size, unfinished SSE events and memory used by multipart redirects.
+- Stop active and queued Test Runner suites when clearing a session. Clear recovery data even when browser storage is full and report any incomplete reset.
+- Keep the current environment selection when saving variable edits.
+- Wait for a pending file replacement before allowing Send through the button, keyboard or menu.
+- Name imported requests that need review for missing credentials or an invalid API key location.
+- Replay multipart requests with the original method, body and boundary on same-origin 307 and 308 redirects when enabled.
+- Show the Collections sidebar when importing or creating a collection from the File menu or command palette so warnings and the new environment are visible.
+- Preserve unsaved REST edits across tool switches and repeated opens of a saved request. Detect deleted requests on save and keep the draft editable.
+- Remember the selected environment across restarts. A missing selection falls back to **No environment**.
+- Preserve Postman collection variables and inherited Basic, Bearer, and API key authentication. Flag skipped or incomplete content.
+- Keep delayed REST responses, errors, and script results in the tab that started the request.
+
+### Security
+
+- Filter recognized credentials from automatic draft, test and history copies. Stop live connections and mock servers when clearing a shared session.
+- Use native file approvals, new export names and one-use backup restore confirmations. Require Git directory trust each session and keep a separate file for each export.
+- Check WebView2 publisher and embedded bytes, test the assembled offline setup before publication and require exact release checksums.
+- Update the locked JSON parser to `serde_json 1.0.157` to address [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html), [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html).
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

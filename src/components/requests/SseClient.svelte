@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke, listen } from '../../lib/tauri'
-  import { createConnectionLifecycle } from '../../lib/connectionCleanup'
+  import { createConnectionLifecycle, createSessionServiceStart } from '../../lib/connectionCleanup'
   import { Plug, Unplug, Trash2 } from '@lucide/svelte'
 
   type SseEvent = {
@@ -41,6 +41,7 @@
 
   async function connect() {
     if (!url.trim()) return
+    const start = createSessionServiceStart()
     const id = crypto.randomUUID()
     connectionId = id
     events = []
@@ -71,7 +72,7 @@
     unlistenEvent = eventListener
 
     const result = await lifecycle.establish(id, () =>
-      invoke('sse_connect', {
+      start('sse_connect', {
         id,
         url,
         headers: headers.filter((h) => h.key.trim() !== ''),

@@ -1,3 +1,4 @@
+use crate::models::{EnvironmentVariable, HttpMethod, KeyValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -19,6 +20,21 @@ pub enum ImportError {
 pub struct PostmanCollection {
     pub info: PostmanInfo,
     pub item: Vec<PostmanItem>,
+    #[serde(default)]
+    pub auth: Option<PostmanAuth>,
+    #[serde(default)]
+    pub variable: Vec<PostmanVariable>,
+    #[serde(default)]
+    pub event: Vec<Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PostmanVariable {
+    pub key: String,
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -35,6 +51,12 @@ pub struct PostmanItem {
     pub request: Option<PostmanRequest>,
     #[serde(default)]
     pub item: Vec<PostmanItem>,
+    #[serde(default)]
+    pub auth: Option<PostmanAuth>,
+    #[serde(default)]
+    pub event: Vec<Value>,
+    #[serde(default)]
+    pub response: Vec<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -50,9 +72,13 @@ pub struct PostmanRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct PostmanUrl {
-    #[serde(default)]
-    pub raw: String,
+#[serde(untagged)]
+pub enum PostmanUrl {
+    String(String),
+    Object {
+        #[serde(default)]
+        raw: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,6 +94,10 @@ pub struct PostmanBody {
     pub mode: String,
     #[serde(default)]
     pub raw: Option<String>,
+    #[serde(default)]
+    pub urlencoded: Vec<Value>,
+    #[serde(default)]
+    pub formdata: Vec<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -85,6 +115,7 @@ pub struct PostmanAuth {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PostmanKeyValue {
     pub key: String,
+    #[serde(default)]
     pub value: String,
 }
 
@@ -100,28 +131,75 @@ pub struct ImportedRequest {
     pub auth_config: String,
 }
 
+pub struct PostmanImport {
+    pub name: String,
+    pub description: Option<String>,
+    pub requests: Vec<ImportedRequest>,
+    pub variables: Vec<EnvironmentVariable>,
+    pub warnings: Vec<String>,
+}
+
+#[cfg(test)]
 pub fn import_postman_collection(
     path: &Path,
 ) -> Result<(String, Option<String>, Vec<ImportedRequest>), ImportError> {
-    let content = std::fs::read_to_string(path)?;
-    let collection: PostmanCollection = serde_json::from_str(&content)?;
-
-    let name = collection.info.name;
-    let description = collection.info.description;
-
-    let mut requests = Vec::new();
-    for item in &collection.item {
-        collect_items(item, &mut requests);
-    }
-
-    Ok((name, description, requests))
+    let imported = import_postman_details(path)?;
+    Ok((imported.name, imported.description, imported.requests))
 }
 
-pub fn import_openapi_collection(
+#[cfg(test)]
+fn import_postman_details(path: &Path) -> Result<PostmanImport, ImportError> {
+    parse_postman(&std::fs::read_to_string(path)?)
+}
+
+pub(crate) fn parse_postman(content: &str) -> Result<PostmanImport, ImportError> {
+    let collection: PostmanCollection = serde_json::from_str(content)?;
+    let mut warnings = Vec::new();
+    if !collection.event.is_empty() {
+        warnings.push(
+            "Recreate the collection scripts in 900API. They were skipped during import.".into(),
+        );
+    }
+    let variables = collection
+        .variable
+        .into_iter()
+        .map(|variable| EnvironmentVariable {
+            key: variable.key,
+            value: match variable.value {
+                Value::Null => String::new(),
+                Value::String(value) => value,
+                other => other.to_string(),
+            },
+            enabled: !variable.disabled,
+        })
+        .collect();
+    let mut requests = Vec::new();
+    for item in &collection.item {
+        collect_items(item, collection.auth.as_ref(), &mut requests, &mut warnings)?;
+    }
+    warnings.sort();
+    warnings.dedup();
+    Ok(PostmanImport {
+        name: collection.info.name,
+        description: collection.info.description,
+        requests,
+        variables,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+fn import_openapi_collection(
     path: &Path,
 ) -> Result<(String, Option<String>, Vec<ImportedRequest>), ImportError> {
-    let content = std::fs::read_to_string(path)?;
-    let document = parse_json_or_yaml(&content)?;
+    parse_openapi(&std::fs::read_to_string(path)?, path)
+}
+
+pub(crate) fn parse_openapi(
+    content: &str,
+    path: &Path,
+) -> Result<(String, Option<String>, Vec<ImportedRequest>), ImportError> {
+    let document = parse_json_or_yaml(content)?;
 
     if document.get("openapi").is_none() && document.get("swagger").is_none() {
         return Err(ImportError::OpenApi(
@@ -748,105 +826,370 @@ fn none_auth() -> (String, String) {
     )
 }
 
-fn collect_items(item: &PostmanItem, requests: &mut Vec<ImportedRequest>) {
-    // If this item has a request, it's a leaf node
-    if let Some(ref req) = item.request {
-        let headers_json = serde_json::to_string(
-            &req.header
-                .iter()
-                .map(|h| {
-                    serde_json::json!({
-                        "key": h.key,
-                        "value": h.value,
-                        "enabled": !h.disabled,
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_else(|_| "[]".to_string());
-
-        let (body_type, body) = req
-            .body
-            .as_ref()
-            .map(|b| {
-                let bt = match b.mode.as_str() {
-                    "raw" => "raw",
-                    "urlencoded" => "x_www_form_urlencoded",
-                    "formdata" => "form_data",
-                    _ => "none",
-                };
-                (bt.to_string(), b.raw.clone().unwrap_or_default())
-            })
-            .unwrap_or(("none".to_string(), String::new()));
-
-        let (auth_type, auth_config) = req.auth.as_ref().map(|a| {
-            let at = match a.auth_type.as_str() {
-                "bearer" => "bearer",
-                "basic" => "basic",
-                "apikey" => "api_key",
-                _ => "none",
-            };
-            let config = match a.auth_type.as_str() {
-                "bearer" => {
-                    let token = a.bearer.as_ref()
-                        .and_then(|v| v.iter().find(|kv| kv.key == "token"))
-                        .map(|kv| kv.value.clone())
-                        .unwrap_or_default();
-                    serde_json::json!({"auth_type": "bearer", "token": token, "username": "", "password": "", "api_key": "", "api_key_name": "", "api_key_in": "header"})
-                }
-                "basic" => {
-                    let username = a.basic.as_ref()
-                        .and_then(|v| v.iter().find(|kv| kv.key == "username"))
-                        .map(|kv| kv.value.clone())
-                        .unwrap_or_default();
-                    let password = a.basic.as_ref()
-                        .and_then(|v| v.iter().find(|kv| kv.key == "password"))
-                        .map(|kv| kv.value.clone())
-                        .unwrap_or_default();
-                    serde_json::json!({"auth_type": "basic", "token": "", "username": username, "password": password, "api_key": "", "api_key_name": "", "api_key_in": "header"})
-                }
-                "apikey" => {
-                    let key = a.apikey.as_ref()
-                        .and_then(|v| v.iter().find(|kv| kv.key == "key"))
-                        .map(|kv| kv.value.clone())
-                        .unwrap_or_default();
-                    let value = a.apikey.as_ref()
-                        .and_then(|v| v.iter().find(|kv| kv.key == "value"))
-                        .map(|kv| kv.value.clone())
-                        .unwrap_or_default();
-                    let in_header = a.apikey.as_ref()
-                        .and_then(|v| v.iter().find(|kv| kv.key == "in"))
-                        .map(|kv| kv.value.clone())
-                        .unwrap_or_else(|| "header".to_string());
-                    serde_json::json!({"auth_type": "api_key", "token": "", "username": "", "password": "", "api_key": value, "api_key_name": key, "api_key_in": in_header})
-                }
-                _ => serde_json::json!({"auth_type": "none", "token": "", "username": "", "password": "", "api_key": "", "api_key_name": "", "api_key_in": "header"}),
-            };
-            (at.to_string(), config.to_string())
-        }).unwrap_or(("none".to_string(), r#"{"auth_type":"none"}"#.to_string()));
-
-        requests.push(ImportedRequest {
-            name: item.name.clone(),
-            method: req.method.clone(),
-            url: req.url.raw.clone(),
-            headers: headers_json,
-            params: "[]".to_string(),
-            body_type,
-            body,
-            auth_type,
-            auth_config,
+fn postman_body(
+    name: &str,
+    body: Option<&PostmanBody>,
+    warnings: &mut Vec<String>,
+) -> Result<(String, String), ImportError> {
+    let Some(body) = body else {
+        return Ok(("none".into(), String::new()));
+    };
+    let (kind, fields) = match body.mode.as_str() {
+        "raw" => return Ok(("raw".into(), body.raw.clone().unwrap_or_default())),
+        "urlencoded" => ("x_www_form_urlencoded", &body.urlencoded),
+        "formdata" => ("form_data", &body.formdata),
+        _ => {
+            warnings.push(format!(
+                "“{name}” has an unsupported body type. Review the empty body before sending."
+            ));
+            return Ok(("none".into(), String::new()));
+        }
+    };
+    let mut rows = Vec::new();
+    for field in fields {
+        if field.get("type").and_then(Value::as_str) == Some("file") {
+            warnings.push(format!("“{name}” requires review. File form fields were skipped. Choose the files locally in Body before sending."));
+            continue;
+        }
+        rows.push(KeyValue {
+            key: field
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
+            value: field
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
+            enabled: !field
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         });
     }
+    Ok((kind.into(), serde_json::to_string(&rows)?))
+}
 
-    // Recurse into sub-items (folders)
-    for sub_item in &item.item {
-        collect_items(sub_item, requests);
+fn postman_auth_field<'a>(fields: &'a Option<Vec<PostmanKeyValue>>, key: &str) -> Option<&'a str> {
+    fields
+        .as_deref()?
+        .iter()
+        .find(|field| field.key == key)
+        .map(|field| field.value.as_str())
+}
+
+fn postman_auth(
+    name: &str,
+    auth: Option<&PostmanAuth>,
+    warnings: &mut Vec<String>,
+) -> (String, String) {
+    let Some(auth) = auth else { return none_auth() };
+    let config = match auth.auth_type.as_str() {
+        "noauth" => return none_auth(),
+        "bearer" => {
+            let token = postman_auth_field(&auth.bearer, "token").unwrap_or_default();
+            if token.trim().is_empty() {
+                warnings.push(format!(
+                    "“{name}” has no Bearer token. Set it before sending."
+                ));
+            }
+            serde_json::json!({ "auth_type": "bearer", "token": token })
+        }
+        "basic" => {
+            let username = postman_auth_field(&auth.basic, "username").unwrap_or_default();
+            let password = postman_auth_field(&auth.basic, "password").unwrap_or_default();
+            if username.trim().is_empty() || password.trim().is_empty() {
+                warnings.push(format!(
+                    "“{name}” has a blank Basic username or password. Check whether this is intentional."
+                ));
+            }
+            serde_json::json!({ "auth_type": "basic", "username": username, "password": password })
+        }
+        "apikey" => {
+            let key = postman_auth_field(&auth.apikey, "key").unwrap_or_default();
+            let value = postman_auth_field(&auth.apikey, "value").unwrap_or_default();
+            let location = postman_auth_field(&auth.apikey, "in").unwrap_or("header");
+            if key.trim().is_empty() || value.trim().is_empty() {
+                warnings.push(format!(
+                    "“{name}” needs an API key name and value before sending."
+                ));
+            }
+            if !matches!(location, "header" | "query") {
+                warnings.push(format!(
+                    "“{name}” has an invalid API key location. Choose header or query before sending."
+                ));
+            }
+            serde_json::json!({
+                "auth_type": "api_key",
+                "api_key_name": key,
+                "api_key": value,
+                "api_key_in": location,
+            })
+        }
+        _ => {
+            warnings.push(format!(
+                "Set up authentication manually for “{name}”. Its authentication type was skipped."
+            ));
+            return none_auth();
+        }
+    };
+    (
+        config["auth_type"].as_str().unwrap_or("none").into(),
+        config.to_string(),
+    )
+}
+
+fn collect_items(
+    item: &PostmanItem,
+    inherited: Option<&PostmanAuth>,
+    requests: &mut Vec<ImportedRequest>,
+    warnings: &mut Vec<String>,
+) -> Result<(), ImportError> {
+    let inherited = item.auth.as_ref().or(inherited);
+    if !item.item.is_empty() {
+        warnings.push("Folders were flattened into one collection.".into());
     }
+    if !item.event.is_empty() {
+        warnings.push(format!(
+            "Recreate the scripts for “{}” in 900API.",
+            item.name
+        ));
+    }
+    if !item.response.is_empty() {
+        warnings.push(format!("Saved examples for “{}” were skipped.", item.name));
+    }
+    if let Some(req) = &item.request {
+        if let Ok(method) = req.method.parse::<HttpMethod>() {
+            let url = match &req.url {
+                PostmanUrl::String(url) | PostmanUrl::Object { raw: url } => url,
+            };
+            if url.trim().is_empty() {
+                warnings.push(format!(
+                    "Enter a URL for “{}” before sending. Its raw URL is missing.",
+                    item.name
+                ));
+            }
+            let headers: Vec<_> = req
+                .header
+                .iter()
+                .map(|header| KeyValue {
+                    key: header.key.clone(),
+                    value: header.value.clone(),
+                    enabled: !header.disabled,
+                })
+                .collect();
+            let (body_type, body) = postman_body(&item.name, req.body.as_ref(), warnings)?;
+            let (auth_type, auth_config) =
+                postman_auth(&item.name, req.auth.as_ref().or(inherited), warnings);
+            requests.push(ImportedRequest {
+                name: item.name.clone(),
+                method: method.to_string(),
+                url: url.clone(),
+                headers: serde_json::to_string(&headers)?,
+                params: "[]".into(),
+                body_type,
+                body,
+                auth_type,
+                auth_config,
+            });
+        } else {
+            warnings.push(format!(
+                "Skipped “{}” because its HTTP method is unsupported.",
+                item.name
+            ));
+        }
+    }
+    for sub_item in &item.item {
+        collect_items(sub_item, inherited, requests, warnings)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn import_fixture(input: Value) -> PostmanImport {
+        let path =
+            std::env::temp_dir().join(format!("postman-details-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&path, input.to_string()).unwrap();
+        let result = import_postman_details(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        result
+    }
+
+    #[test]
+    fn postman_auth_warns_without_disclosing_values_and_preserves_overrides() {
+        let result = import_fixture(serde_json::json!({
+            "info": {"name": "Auth"},
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": ""}]},
+            "item": [
+                {"name": "inherited", "request": {"method": "GET", "url": "https://example.test"}},
+                {"name": "public", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "noauth"}}},
+                {"name": "basic", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "basic", "basic": [
+                    {"key": "username", "value": "sensitive-user"}, {"key": "password", "value": ""}
+                ]}}},
+                {"name": "key", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "apikey", "apikey": [
+                    {"key": "key", "value": ""}, {"key": "value", "value": "sensitive-value"}, {"key": "in", "value": "invalid-secret"}
+                ]}}},
+                {"name": "valid", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "bearer", "bearer": [
+                    {"key": "token", "value": "{{token}}"}
+                ]}}}
+            ]
+        }));
+        assert_eq!(
+            result
+                .requests
+                .iter()
+                .map(|r| r.auth_type.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bearer", "none", "basic", "api_key", "bearer"]
+        );
+        let basic: Value = serde_json::from_str(&result.requests[2].auth_config).unwrap();
+        assert_eq!(basic["username"], "sensitive-user");
+        assert_eq!(basic["password"], "");
+        let key: Value = serde_json::from_str(&result.requests[3].auth_config).unwrap();
+        assert_eq!(key["api_key"], "sensitive-value");
+        assert_eq!(key["api_key_in"], "invalid-secret");
+        let valid: Value = serde_json::from_str(&result.requests[4].auth_config).unwrap();
+        assert_eq!(valid["token"], "{{token}}");
+        let warnings = result.warnings.join(" ");
+        assert_eq!(result.warnings.len(), 4);
+        assert!(warnings.contains("“inherited”"));
+        assert!(
+            warnings.contains("Bearer token")
+                && warnings.contains("Basic username")
+                && warnings.contains("API key name")
+                && warnings.contains("API key location")
+        );
+        assert!(!warnings.contains("sensitive") && !warnings.contains("invalid-secret"));
+    }
+
+    #[test]
+    fn postman_auth_missing_fields_and_default_location() {
+        let result = import_fixture(serde_json::json!({
+            "info": {"name": "Auth"},
+            "item": [
+                {"name": "bearer", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "bearer"}}},
+                {"name": "basic", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "basic"}}},
+                {"name": "key", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "apikey", "apikey": [
+                    {"key": "key", "value": "X-Key"}, {"key": "value", "value": "{{key}}"}
+                ]}}}
+            ]
+        }));
+        assert_eq!(result.warnings.len(), 2);
+        let key: Value = serde_json::from_str(&result.requests[2].auth_config).unwrap();
+        assert_eq!(key["api_key_in"], "header");
+        assert_eq!(key["api_key"], "{{key}}");
+    }
+
+    #[test]
+    fn postman_variables_auth_inheritance_and_partial_warnings() {
+        let result = import_fixture(serde_json::json!({
+            "info": {"name": "Example"},
+            "variable": [
+                {"key": "host", "value": "secret-value"},
+                {"key": "off", "value": 2, "disabled": true}
+            ],
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}"}]},
+            "event": [{"listen": "test"}],
+            "item": [
+                {"name": "inherited", "request": {"method": "GET", "url": "{{host}}/a"}},
+                {
+                    "name": "folder",
+                    "auth": {"type": "basic", "basic": [
+                        {"key": "username", "value": "u"}, {"key": "password", "value": "p"}
+                    ]},
+                    "item": [
+                        {"name": "folder inherited", "request": {"method": "GET", "url": {"raw": "{{host}}/b"}}},
+                        {"name": "override", "request": {"method": "GET", "url": "{{host}}/c", "auth": {"type": "noauth"}}},
+                        {"name": "unsupported", "request": {
+                            "method": "POST", "url": "{{host}}/d", "auth": {"type": "oauth2"},
+                            "body": {"mode": "formdata", "formdata": [
+                                {"key": "a", "value": "b"},
+                                {"key": "file", "type": "file", "src": "secret-path"}
+                            ]}
+                        }}
+                    ]
+                }
+            ]
+        }));
+        assert_eq!(result.variables[0].value, "secret-value");
+        assert_eq!(result.variables[1].value, "2");
+        assert!(!result.variables[1].enabled);
+        assert_eq!(
+            result
+                .requests
+                .iter()
+                .map(|r| r.auth_type.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bearer", "basic", "none", "none"]
+        );
+        assert_eq!(result.requests[0].url, "{{host}}/a");
+        let bearer: crate::models::AuthConfig =
+            serde_json::from_str(&result.requests[0].auth_config).unwrap();
+        assert_eq!(bearer.token, "{{token}}");
+        let basic: crate::models::AuthConfig =
+            serde_json::from_str(&result.requests[1].auth_config).unwrap();
+        assert_eq!(basic.password, "p");
+        let rows: Vec<KeyValue> = serde_json::from_str(&result.requests[3].body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "a");
+        let warnings = result.warnings.join(" ");
+        assert!(
+            warnings.contains("scripts")
+                && warnings.contains("authentication")
+                && warnings.contains("File form")
+        );
+        assert!(!warnings.contains("secret"));
+    }
+
+    #[test]
+    fn postman_unsupported_method_cannot_silently_become_get() {
+        let result = import_fixture(serde_json::json!({
+            "info": {"name": "Example"},
+            "item": [
+                {"name": "legacy", "request": {"method": "PROPFIND", "url": "{{host}}"}},
+                {"name": "normal", "request": {"method": "patch", "url": "{{host}}"}}
+            ]
+        }));
+        assert_eq!(result.requests.len(), 1);
+        assert_eq!(result.requests[0].method, "PATCH");
+        assert!(result
+            .warnings
+            .iter()
+            .any(|message| message.contains("legacy")));
+    }
+
+    #[test]
+    fn postman_nested_api_key_and_disabled_form_rows() {
+        let result = import_fixture(serde_json::json!({
+            "info": {"name": "Example"},
+            "auth": {"type": "apikey", "apikey": [
+                {"key": "key", "value": "client"},
+                {"key": "value", "value": "{{token}}"},
+                {"key": "in", "value": "query"}
+            ]},
+            "item": [{"name": "outer", "item": [{"name": "inner", "item": [
+                {"name": "send", "request": {
+                    "method": "POST", "url": "{{host}}",
+                    "body": {"mode": "urlencoded", "urlencoded": [{"key": "a", "value": "b", "disabled": true}]}
+                }},
+                {"name": "public", "request": {"method": "GET", "url": "{{host}}", "auth": {"type": "noauth"}}}
+            ]}]}]
+        }));
+        let req = &result.requests[0];
+        let config: crate::models::AuthConfig = serde_json::from_str(&req.auth_config).unwrap();
+        assert_eq!(req.auth_type, "api_key");
+        assert_eq!(config.api_key_name, "client");
+        assert_eq!(config.api_key, "{{token}}");
+        assert_eq!(config.api_key_in, "query");
+        assert_eq!(req.body_type, "x_www_form_urlencoded");
+        let rows: Vec<KeyValue> = serde_json::from_str(&req.body).unwrap();
+        assert!(!rows[0].enabled);
+        assert_eq!(result.requests[1].auth_type, "none");
+    }
 
     #[test]
     fn test_sample_from_schema_recursive_ref_terminates() {

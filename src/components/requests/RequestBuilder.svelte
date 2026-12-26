@@ -1,7 +1,12 @@
 <script lang="ts">
+  import { tick } from 'svelte'
+  import { isPrivateSession, privateSession as privateSessionStore } from '../../lib/privacy'
+  import { SvelteMap } from 'svelte/reactivity'
+  import { authTypes, bodyTypes, configTabs, createRestDraft, methods, REST_DRAFT_STORAGE_KEY, restDraftFields, restoreRestDrafts, serializeRestDrafts, persistRestDraftSnapshot, isSensitiveCredentialKey, type AuthType, type BodyType, type HttpMethod, type KeyValue, type RestDraft } from '../../lib/restDraftStorage'
+  import Welcome from '../workspace/Welcome.svelte'
+  import { t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
   import { buildCurl } from '../../lib/curlExport'
-  import { save } from '@tauri-apps/plugin-dialog'
   import {
     Code2,
     Copy,
@@ -19,11 +24,8 @@
     Upload,
     X,
   } from '@lucide/svelte'
-  import { activeEnvironmentStore, loadRequestStore, type SavedRequestData } from '../../lib/stores'
+  import { activeEnvironmentStore, loadRequestStore, requestSelection, type SavedRequestData } from '../../lib/stores'
 
-  type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'
-  type KeyValue = { key: string; value: string; enabled: boolean }
-  type AuthType = 'none' | 'basic' | 'bearer' | 'api_key' | 'o_auth2' | 'o_auth1' | 'aws_sig_v4' | 'hawk'
   type CodeLanguage = 'curl' | 'fetch' | 'python' | 'go'
   type ResponseTab = 'body' | 'headers' | 'examples' | 'compare'
   type ResponseBodyMode = 'formatted' | 'raw' | 'preview'
@@ -57,7 +59,7 @@
     url: string
     headers: KeyValue[]
     params: KeyValue[]
-    body_type: 'none' | 'json' | 'form_data' | 'x_www_form_urlencoded' | 'raw'
+    body_type: BodyType
     body: string
     auth: AuthConfig
     settings: RequestSettings
@@ -118,62 +120,110 @@
     created_at: string
   }
 
-  type RequestDraft = {
-    tabId: string
-    requestId: string | null
-    collectionId: string | null
-    name: string
-    method: HttpMethod
-    url: string
-    headers: KeyValue[]
-    params: KeyValue[]
-    bodyType: RequestConfig['body_type']
-    body: string
-    authType: AuthType
-    authUsername: string
-    authPassword: string
-    authToken: string
-    authApiKey: string
-    authKeyName: string
-    authKeyIn: 'header' | 'query'
-    oauth2AccessToken: string
-    oauth2TokenType: string
-    oauth2RefreshToken: string
-    oauth1ConsumerKey: string
-    oauth1ConsumerSecret: string
-    oauth1Token: string
-    oauth1TokenSecret: string
-    awsAccessKeyId: string
-    awsSecretAccessKey: string
-    awsRegion: string
-    awsService: string
-    hawkId: string
-    hawkKey: string
-    hawkAlgorithm: string
-    settingsTimeoutMs: number
-    settingsConnectTimeoutMs: number
-    settingsFollowRedirects: boolean
-    settingsVerifySsl: boolean
-    settingsProxyUrl: string
-    settingsUseCookieJar: boolean
-    preRequestScript: string
-    testScript: string
-    configTab: 'params' | 'headers' | 'body' | 'auth' | 'scripts' | 'settings'
+  type RequestDraft = RestDraft & {
     responseTab: ResponseTab
     responseBodyMode: ResponseBodyMode
     responseSearch: string
     responseCompareExampleId: string
     response: ResponseData
     error: string | null
-    dirty: boolean
+    loading: boolean
+    scriptExecutionMessage: string | null
   }
 
-  let { embedded = false }: { embedded?: boolean } = $props()
+  let { embedded = false, emptyCollections = false, onImport = () => {} }: { embedded?: boolean; emptyCollections?: boolean; onImport?: () => void } = $props()
+  type UploadRow = { id: string; field: string; token?: string; name?: string; size?: number }
+  type PickedUpload = { token: string; name: string; size: number }
+  const uploads = new SvelteMap<string, UploadRow[]>()
+  let uploadMessage = $state<string | null>(null)
+  const maxUploadBytes = 16 * 1024 * 1024
+  let pickerGeneration = 0
+  let pendingPicker = $state<{ tabId: string; generation: number } | null>(null)
 
-  const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
-  const bodyTypes: RequestConfig['body_type'][] = ['none', 'json', 'form_data', 'x_www_form_urlencoded', 'raw']
-  const authTypes: AuthType[] = ['none', 'basic', 'bearer', 'api_key', 'o_auth2', 'o_auth1', 'aws_sig_v4', 'hawk']
-  const configTabs: RequestDraft['configTab'][] = ['params', 'headers', 'body', 'auth', 'scripts', 'settings']
+  function invalidatePicker() {
+    pickerGeneration++
+    pendingPicker = null
+  }
+
+  function releaseUpload(token?: string) {
+    if (token) void invoke('release_upload_file', { token }).catch(() => {})
+  }
+
+  function clearUploads(tabId: string) {
+    invalidatePicker()
+    for (const row of uploads.get(tabId) ?? []) releaseUpload(row.token)
+    uploads.delete(tabId)
+  }
+
+  function removeUpload(rowId: string) {
+    invalidatePicker()
+    const rows = activeUploads
+    const row = rows.find((item) => item.id === rowId)
+    releaseUpload(row?.token)
+    uploads.set(activeRequestTabId, rows.filter((item) => item.id !== rowId))
+    uploadMessage = null
+    markDirty()
+  }
+
+  async function pickUpload(rowId?: string) {
+    const tabId = activeRequestTabId
+    const mode = bodyType
+    invalidatePicker()
+    const generation = pickerGeneration
+    if (!rowId && activeUploads.length >= (mode === 'binary' ? 1 : 8)) {
+      uploadMessage = 'You can attach up to 8 files (one for binary).'
+      return
+    }
+    uploadMessage = null
+    pendingPicker = { tabId, generation }
+    try {
+      const file = await invoke<PickedUpload | null>('choose_upload_file')
+      if (!file) return
+      if (generation !== pickerGeneration || tabId !== activeRequestTabId || bodyType !== mode || (rowId && !activeUploads.some((row) => row.id === rowId))) {
+        releaseUpload(file.token)
+        return
+      }
+      const previous = activeUploads.find((row) => row.id === rowId)
+      const size = activeUploads.reduce((total, row) => total + (row.id === rowId ? 0 : row.size ?? 0), 0) + file.size
+      if (size > maxUploadBytes) {
+        releaseUpload(file.token)
+        uploadMessage = 'Files must total no more than 16 MiB. Choose a smaller file or remove one.'
+        return
+      }
+      const row = { id: rowId ?? newId(), field: previous?.field ?? '', ...file }
+      uploads.set(tabId, previous
+        ? activeUploads.map((item) => item.id === rowId ? row : item)
+        : [...activeUploads, row])
+      releaseUpload(previous?.token)
+      markDirty()
+    } catch (e) {
+      if (generation === pickerGeneration && tabId === activeRequestTabId) {
+        uploadMessage = `Could not choose file. ${String(e)}`
+      }
+    } finally {
+      if (pendingPicker?.tabId === tabId && pendingPicker.generation === generation) pendingPicker = null
+    }
+  }
+
+  function renameFileField(id: string, field: string) {
+    uploads.set(activeRequestTabId, activeUploads.map((row) => row.id === id ? { ...row, field } : row))
+    uploadMessage = null
+    markDirty()
+  }
+
+  function guardUploadExport(): boolean {
+    if (!activeUploads.length && bodyType !== 'binary') return false
+    configTab = 'body'
+    uploadMessage = bodyType === 'binary'
+      ? 'Choose another body type before saving or generating code. Binary files stay in this session.'
+      : 'Remove the file attachments before saving or generating code. Files stay in this session.'
+    return true
+  }
+
+  let welcomeDismissed = $state(false)
+  let requestUrlInput = $state<HTMLInputElement>()
+  let sendButton = $state<HTMLButtonElement>()
+
   const responseTabs: { value: ResponseTab; label: string }[] = [
     { value: 'body', label: 'Body' },
     { value: 'headers', label: 'Headers' },
@@ -247,60 +297,24 @@
   }
 
   function createBlankDraft(collectionId: string | null = null): RequestDraft {
-    return {
-      tabId: newId(),
-      requestId: null,
-      collectionId,
-      name: 'Untitled Request',
-      method: 'GET',
-      url: '',
-      headers: [],
-      params: [],
-      bodyType: 'none',
-      body: '',
-      authType: 'none',
-      authUsername: '',
-      authPassword: '',
-      authToken: '',
-      authApiKey: '',
-      authKeyName: '',
-      authKeyIn: 'header',
-      oauth2AccessToken: '',
-      oauth2TokenType: 'Bearer',
-      oauth2RefreshToken: '',
-      oauth1ConsumerKey: '',
-      oauth1ConsumerSecret: '',
-      oauth1Token: '',
-      oauth1TokenSecret: '',
-      awsAccessKeyId: '',
-      awsSecretAccessKey: '',
-      awsRegion: 'us-east-1',
-      awsService: 'execute-api',
-      hawkId: '',
-      hawkKey: '',
-      hawkAlgorithm: 'sha256',
-      settingsTimeoutMs: 120000,
-      settingsConnectTimeoutMs: 30000,
-      settingsFollowRedirects: true,
-      settingsVerifySsl: true,
-      settingsProxyUrl: '',
-      settingsUseCookieJar: false,
-      preRequestScript: '',
-      testScript: '',
-      configTab: 'params',
-      responseTab: 'body',
-      responseBodyMode: 'formatted',
-      responseSearch: '',
-      responseCompareExampleId: '',
-      response: null,
-      error: null,
-      dirty: false,
-    }
+    return { ...createRestDraft(newId()), ...emptyResponse, collectionId }
+  }
+
+  const emptyResponse = {
+    responseTab: 'body' as const,
+    responseBodyMode: 'formatted' as const,
+    responseSearch: '',
+    responseCompareExampleId: '',
+    response: null,
+    error: null,
+    loading: false,
+    scriptExecutionMessage: null,
   }
 
   const initialDraft = createBlankDraft()
   let requestTabs = $state<RequestDraft[]>([initialDraft])
   let activeRequestTabId = $state(initialDraft.tabId)
+  let activeUploads = $derived(uploads.get(activeRequestTabId) ?? [])
 
   let method = $state<HttpMethod>(initialDraft.method)
   let url = $state(initialDraft.url)
@@ -315,7 +329,7 @@
   let authToken = $state('')
   let authApiKey = $state('')
   let authKeyName = $state('')
-  let authKeyIn = $state<'header' | 'query'>('header')
+  let authKeyIn = $state<string>('header')
   let oauth2AccessToken = $state('')
   let oauth2TokenType = $state('Bearer')
   let oauth2RefreshToken = $state('')
@@ -330,8 +344,8 @@
   let hawkId = $state('')
   let hawkKey = $state('')
   let hawkAlgorithm = $state('sha256')
-  let settingsTimeoutMs = $state(120000)
-  let settingsConnectTimeoutMs = $state(30000)
+  let settingsTimeoutMs = $state<number | undefined>(120000)
+  let settingsConnectTimeoutMs = $state<number | undefined>(30000)
   let settingsFollowRedirects = $state(true)
   let settingsVerifySsl = $state(true)
   let settingsProxyUrl = $state('')
@@ -355,6 +369,7 @@
   let newCollectionName = $state('')
   let savingRequest = $state(false)
   let saveError = $state<string | null>(null)
+  const saveNotices = new SvelteMap<string, string>()
   let collections = $state<Collection[]>([])
   let activeEnvVars = $state<{ key: string; value: string; enabled: boolean }[]>([])
   let showImportCurlDialog = $state(false)
@@ -365,17 +380,18 @@
   let codeLanguage = $state<CodeLanguage>('curl')
   let responseExamples = $state<ResponseExample[]>([])
   let responseExamplesLoading = $state(false)
+  let responseExamplesGeneration = 0
   let responseExamplesError = $state<string | null>(null)
   let showSaveExampleDialog = $state(false)
   let responseExampleName = $state('')
   let responseActionMessage = $state<string | null>(null)
   let scriptExecutionMessage = $state<string | null>(null)
 
-  let envSuggestions = $derived(
+  let envSuggestions = $derived(Array.from(new Set(
     activeEnvVars
       .filter((variable) => variable.enabled && variable.key.trim())
       .map((variable) => `{{${variable.key.trim()}}}`),
-  )
+  )))
 
   function markDirty() {
     currentDirty = true
@@ -418,6 +434,10 @@
   }
 
   function selectBodyType(nextType: RequestConfig['body_type']) {
+    if (bodyType !== nextType) {
+      clearUploads(activeRequestTabId)
+      uploadMessage = null
+    }
     bodyType = nextType
     if (nextType === 'form_data' || nextType === 'x_www_form_urlencoded') {
       bodyFields = parseBodyFields(body)
@@ -448,7 +468,7 @@
       ...defaults,
       ...source,
       auth_type: asAuthType(source.auth_type),
-      api_key_in: source.api_key_in === 'query' ? 'query' : 'header',
+      api_key_in: typeof source.api_key_in === 'string' ? source.api_key_in : 'header',
       oauth2_token_type: source.oauth2_token_type || defaults.oauth2_token_type,
       aws_region: source.aws_region || defaults.aws_region,
       aws_service: source.aws_service || defaults.aws_service,
@@ -471,19 +491,19 @@
     }
   }
 
-  function snapshotCurrentDraft(): RequestDraft {
-    const existing = requestTabs.find((tab) => tab.tabId === activeRequestTabId) ?? initialDraft
+  function snapshotCurrentRequest(): RestDraft {
     return {
-      ...existing,
+      tabId: activeRequestTabId,
       requestId: currentRequestId,
       collectionId: currentCollectionId,
-      name: saveName.trim() || existing.name,
+      name: saveName,
       method,
       url,
       headers: cloneRows(headers),
       params: cloneRows(params),
       bodyType,
       body,
+      uploadFields: activeUploads.map((row) => row.field),
       authType,
       authUsername,
       authPassword,
@@ -505,8 +525,8 @@
       hawkId,
       hawkKey,
       hawkAlgorithm,
-      settingsTimeoutMs,
-      settingsConnectTimeoutMs,
+      settingsTimeoutMs: settingsTimeoutMs ?? null,
+      settingsConnectTimeoutMs: settingsConnectTimeoutMs ?? null,
       settingsFollowRedirects,
       settingsVerifySsl,
       settingsProxyUrl,
@@ -514,13 +534,21 @@
       preRequestScript,
       testScript,
       configTab,
+      dirty: currentDirty,
+    }
+  }
+
+  function snapshotCurrentDraft(): RequestDraft {
+    return {
+      ...snapshotCurrentRequest(),
       responseTab,
       responseBodyMode,
       responseSearch,
       responseCompareExampleId,
       response,
       error,
-      dirty: currentDirty,
+      loading,
+      scriptExecutionMessage,
     }
   }
 
@@ -532,6 +560,11 @@
   }
 
   function applyDraft(draft: RequestDraft) {
+    invalidatePicker()
+    if (!uploads.has(draft.tabId) && draft.uploadFields.length) {
+      uploads.set(draft.tabId, draft.uploadFields.map((field) => ({ id: newId(), field })))
+    }
+    uploadMessage = null
     currentRequestId = draft.requestId
     currentCollectionId = draft.collectionId
     saveName = draft.name
@@ -563,8 +596,8 @@
     hawkId = draft.hawkId
     hawkKey = draft.hawkKey
     hawkAlgorithm = draft.hawkAlgorithm
-    settingsTimeoutMs = draft.settingsTimeoutMs
-    settingsConnectTimeoutMs = draft.settingsConnectTimeoutMs
+    settingsTimeoutMs = draft.settingsTimeoutMs ?? undefined
+    settingsConnectTimeoutMs = draft.settingsConnectTimeoutMs ?? undefined
     settingsFollowRedirects = draft.settingsFollowRedirects
     settingsVerifySsl = draft.settingsVerifySsl
     settingsProxyUrl = draft.settingsProxyUrl
@@ -578,11 +611,16 @@
     responseCompareExampleId = draft.responseCompareExampleId
     response = draft.response
     error = draft.error
+    loading = draft.loading
+    scriptExecutionMessage = draft.scriptExecutionMessage
     currentDirty = draft.dirty
+    responseExamplesGeneration++
     responseExamples = []
+    responseExamplesLoading = false
     responseExamplesError = null
+    showSaveExampleDialog = false
     responseActionMessage = null
-    scriptExecutionMessage = null
+    if (responseTab === 'examples' || responseTab === 'compare') void loadResponseExamples()
   }
 
   function switchRequestTab(tabId: string) {
@@ -602,15 +640,25 @@
     applyDraft(draft)
   }
 
-  function openLocalExample() {
+  async function openLocalExample() {
+    const replaceInitial = !welcomeDismissed && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty
+    welcomeDismissed = true
     persistActiveDraft()
     const draft = createBlankDraft()
     draft.name = 'Local example'
     draft.url = '900api://local-example/hello'
     draft.dirty = true
-    requestTabs = [...requestTabs, draft]
+    requestTabs = replaceInitial ? [draft] : [...requestTabs, draft]
     activeRequestTabId = draft.tabId
     applyDraft(draft)
+    await tick()
+    if (activeRequestTabId === draft.tabId) sendButton?.focus()
+  }
+
+  async function startFirstRequest() {
+    welcomeDismissed = true
+    await tick()
+    requestUrlInput?.focus()
   }
 
   function duplicateActiveTab() {
@@ -626,13 +674,37 @@
       responseSearch: '',
       responseCompareExampleId: '',
       error: null,
+      loading: false,
+      scriptExecutionMessage: null,
     }
     requestTabs = [...requestTabs, clone]
     activeRequestTabId = clone.tabId
     applyDraft(clone)
   }
 
+  let discardDialog: HTMLDialogElement
+  let pendingDiscard = $state<RequestDraft | null>(null)
+
   function closeRequestTab(tabId: string = activeRequestTabId) {
+    const tab = requestTabs.find((entry) => entry.tabId === tabId)
+    if (!tab || showSaveDialog || discardDialog.open) return
+    if (tabDirty(tab)) {
+      pendingDiscard = tab
+      discardDialog.showModal()
+      return
+    }
+    removeRequestTab(tabId)
+  }
+
+  function discardRequestTab() {
+    if (pendingDiscard) removeRequestTab(pendingDiscard.tabId)
+    discardDialog.close()
+  }
+
+  function removeRequestTab(tabId: string) {
+    cancelAttempt(tabId)
+    clearUploads(tabId)
+    saveNotices.delete(tabId)
     if (requestTabs.length === 1) {
       const draft = createBlankDraft()
       requestTabs = [draft]
@@ -739,8 +811,8 @@
       url,
       headers: headers.filter((h) => h.enabled && h.key.trim() !== ''),
       params: params.filter((p) => p.enabled && p.key.trim() !== ''),
-      body_type: bodyType,
-      body,
+      body_type: bodyType === 'binary' ? 'none' : bodyType,
+      body: bodyType === 'binary' ? '' : body,
       auth: buildAuthConfig(),
       settings: buildRequestSettings(),
     }
@@ -768,42 +840,104 @@
     }
   }
 
+  // Each attempt belongs to its original tab, even while another tab is selected.
+  const attempts = new Map<string, { id: string; cancelled: boolean }>()
+
+  function updateAttempt(tabId: string, attempt: { id: string; cancelled: boolean }, patch: Partial<RequestDraft>) {
+    if (attempt.cancelled || attempts.get(tabId) !== attempt) return
+    const index = requestTabs.findIndex((tab) => tab.tabId === tabId)
+    if (index < 0) return
+    if (activeRequestTabId === tabId) {
+      if ('response' in patch) response = patch.response ?? null
+      if ('error' in patch) error = patch.error ?? null
+      if ('loading' in patch) loading = patch.loading ?? false
+      if ('scriptExecutionMessage' in patch) scriptExecutionMessage = patch.scriptExecutionMessage ?? null
+      if (patch.response && responseBodyMode === 'preview' && !contentTypeFromHeaders(patch.response.headers).includes('html')) responseBodyMode = 'formatted'
+      persistActiveDraft()
+    } else {
+      requestTabs[index] = { ...requestTabs[index], ...patch }
+      if (patch.response && requestTabs[index].responseBodyMode === 'preview' && !contentTypeFromHeaders(patch.response.headers).includes('html')) requestTabs[index].responseBodyMode = 'formatted'
+    }
+  }
+
+  function cancelAttempt(tabId: string) {
+    const attempt = attempts.get(tabId)
+    if (!attempt) return
+    // Invalidate immediately; IPC cancellation may complete later.
+    updateAttempt(tabId, attempt, { loading: false, response: null, error: $t('request.cancelled'), scriptExecutionMessage: null })
+    attempt.cancelled = true
+    attempts.delete(tabId)
+    void invoke('cancel_rest_request', { requestId: attempt.id }).catch(() => {})
+  }
+
+  function guardApiKeyLocation(): boolean {
+    if (authType !== 'api_key' || authKeyIn === 'header' || authKeyIn === 'query') return false
+    configTab = 'auth'
+    error = 'Choose Header or Query Param for the API key before sending, saving, or generating code.'
+    return true
+  }
+
   async function sendRequest() {
-    if (loading || !url.trim() || showSaveDialog) return
-    loading = true
-    error = null
-    response = null
+    if (loading || !url.trim() || showSaveDialog || guardApiKeyLocation()) return
+    const tabId = activeRequestTabId
+    const rows = activeUploads
+    if (pendingPicker?.tabId === tabId) { configTab = 'body'; return }
+    if (bodyType === 'binary' && !rows.length) uploadMessage = 'Add a file before sending a binary body.'
+    else if (rows.some((row) => !row.token)) uploadMessage = 'Reattach every file before sending, or remove its placeholder.'
+    else if (bodyType === 'form_data' && rows.some((row) => !row.field.trim())) uploadMessage = 'Enter a field name for every file.'
+    else uploadMessage = null
+    if (uploadMessage) {
+      configTab = 'body'
+      return
+    }
+    const upload = rows.length ? {
+      mode: bodyType === 'binary' ? 'binary' : 'multipart',
+      files: rows.map((row) => ({ token: row.token, field: bodyType === 'binary' ? '' : row.field.trim() })),
+    } : undefined
+    const attempt = { id: newId(), cancelled: false }
+    attempts.set(tabId, attempt)
+    // Capture every input before any asynchronous work can switch tabs or edit values.
+    const config = buildCurrentRequestConfig()
+    const privateSession = isPrivateSession()
+    if (privateSession) config.settings.use_cookie_jar = false
+    config.headers = cloneRows(config.headers)
+    config.params = cloneRows(config.params)
+    const environmentVariables = cloneRows(activeEnvVars)
+    const preScript = preRequestScript
+    const postScript = testScript
     responseActionMessage = null
-    scriptExecutionMessage = null
-
+    updateAttempt(tabId, attempt, { loading: true, error: null, response: null, scriptExecutionMessage: null })
+    let sent = false
     try {
-      const config = buildCurrentRequestConfig()
-      await runWorkbenchScript('Pre-request', preRequestScript)
-
-      response = await invoke<ResponseData>('send_request', {
+      await invoke('prepare_rest_request', { requestId: attempt.id })
+      if (attempt.cancelled) return
+      await runWorkbenchScript('Pre-request', preScript)
+      if (attempt.cancelled) return
+      sent = true
+      const result = await invoke<ResponseData>('send_request', {
         config,
-        environmentVariables: activeEnvVars.length > 0 ? activeEnvVars : undefined,
+        environmentVariables: environmentVariables.length > 0 ? environmentVariables : undefined,
+        requestId: attempt.id,
+        privateSession,
+        ...(upload ? { upload } : {}),
       })
-      if (response) {
-        await runWorkbenchScript(
-          'Test',
-          testScript,
-          response.body,
-          response.status,
-          JSON.stringify(response.headers),
-        )
-        if (preRequestScript.trim() || testScript.trim()) {
-          scriptExecutionMessage = 'Scripts completed in the Rust sandbox.'
+      if (!privateSession && !upload) window.dispatchEvent(new CustomEvent('900api:history-changed'))
+      if (attempt.cancelled) return
+      updateAttempt(tabId, attempt, { response: result })
+      if (result) {
+        await runWorkbenchScript('Test', postScript, result.body, result.status, JSON.stringify(result.headers))
+        if (attempt.cancelled) return
+        if (preScript.trim() || postScript.trim()) {
+          updateAttempt(tabId, attempt, { scriptExecutionMessage: 'Scripts completed in the Rust sandbox.' })
         }
       }
-      if (responseBodyMode === 'preview' && getContentType() !== 'html') responseBodyMode = 'formatted'
-      persistActiveDraft()
-      window.dispatchEvent(new CustomEvent('900api:history-changed'))
     } catch (e) {
-      error = String(e)
-      persistActiveDraft()
+      updateAttempt(tabId, attempt, { error: String(e) })
     } finally {
-      loading = false
+      // Also releases a registration that completed after the first cancel.
+      if (!sent) void invoke('cancel_rest_request', { requestId: attempt.id }).catch(() => {})
+      updateAttempt(tabId, attempt, { loading: false })
+      if (attempts.get(tabId) === attempt) attempts.delete(tabId)
     }
   }
 
@@ -917,15 +1051,13 @@
     if (!response) return
     responseActionMessage = null
     try {
-      const path = await save({
-        defaultPath: `response-${response.status}.${responseFileExtension()}`,
-        filters: [
-          { name: 'Response body', extensions: [responseFileExtension()] },
-          { name: 'All files', extensions: ['*'] },
-        ],
+      const extension = responseFileExtension()
+      const path = await invoke<string | null>('save_text_export', {
+        kind: extension === 'txt' ? 'response_text' : `response_${extension}`,
+        suggestedName: `response-${response.status}.${extension}`,
+        content: response.body,
       })
       if (!path) return
-      await invoke('write_text_file', { path, content: response.body })
       responseActionMessage = 'Response body exported.'
     } catch (e) {
       responseActionMessage = String(e)
@@ -944,22 +1076,29 @@
   }
 
   async function loadResponseExamples() {
-    if (!currentRequestId) {
+    const generation = ++responseExamplesGeneration
+    const tabId = activeRequestTabId
+    const requestId = currentRequestId
+    if (!requestId) {
       responseExamples = []
       responseCompareExampleId = ''
+      responseExamplesLoading = false
       return
     }
     responseExamplesLoading = true
     responseExamplesError = null
+    const current = () => generation === responseExamplesGeneration && tabId === activeRequestTabId && requestId === currentRequestId
     try {
-      responseExamples = await invoke<ResponseExample[]>('list_response_examples', { requestId: currentRequestId })
-      if (!responseExamples.some((example) => example.id === responseCompareExampleId)) {
-        responseCompareExampleId = responseExamples[0]?.id ?? ''
+      const examples = await invoke<ResponseExample[]>('list_response_examples', { requestId })
+      if (!current()) return
+      responseExamples = examples
+      if (!examples.some((example) => example.id === responseCompareExampleId)) {
+        responseCompareExampleId = examples[0]?.id ?? ''
       }
     } catch (e) {
-      responseExamplesError = String(e)
+      if (current()) responseExamplesError = String(e)
     } finally {
-      responseExamplesLoading = false
+      if (current()) responseExamplesLoading = false
     }
   }
 
@@ -971,31 +1110,47 @@
 
   async function saveResponseExample() {
     if (!response || !currentRequestId || !responseExampleName.trim()) return
+    const tabId = activeRequestTabId
+    const requestId = currentRequestId
+    const generation = ++responseExamplesGeneration
+    responseExamplesLoading = false
     responseExamplesError = null
+    const current = () => generation === responseExamplesGeneration && tabId === activeRequestTabId && requestId === currentRequestId
     try {
       const saved = await invoke<ResponseExample>('create_response_example', {
-        requestId: currentRequestId,
-        name: responseExampleName.trim(),
-        response,
+        requestId, name: responseExampleName.trim(), response,
       })
+      if (!current()) {
+        if (tabId === activeRequestTabId && requestId === currentRequestId) void loadResponseExamples()
+        return
+      }
       responseExamples = [saved, ...responseExamples.filter((example) => example.id !== saved.id)]
       responseCompareExampleId = saved.id
       responseTab = 'examples'
       showSaveExampleDialog = false
       responseActionMessage = 'Response example saved.'
     } catch (e) {
-      responseExamplesError = String(e)
+      if (current()) responseExamplesError = String(e)
     }
   }
 
   async function deleteResponseExample(id: string) {
+    const tabId = activeRequestTabId
+    const requestId = currentRequestId
+    const generation = ++responseExamplesGeneration
+    responseExamplesLoading = false
     responseExamplesError = null
+    const current = () => generation === responseExamplesGeneration && tabId === activeRequestTabId && requestId === currentRequestId
     try {
       await invoke('delete_response_example', { id })
+      if (!current()) {
+        if (tabId === activeRequestTabId && requestId === currentRequestId) void loadResponseExamples()
+        return
+      }
       responseExamples = responseExamples.filter((example) => example.id !== id)
       if (responseCompareExampleId === id) responseCompareExampleId = responseExamples[0]?.id ?? ''
     } catch (e) {
-      responseExamplesError = String(e)
+      if (current()) responseExamplesError = String(e)
     }
   }
 
@@ -1360,11 +1515,13 @@
   }
 
   function openCodeDialog() {
+    if (guardApiKeyLocation() || guardUploadExport()) return
     codeLanguage = 'curl'
     showCodeDialog = true
   }
 
   function copyCurl() {
+    if (guardApiKeyLocation() || guardUploadExport()) return
     try {
       curlError = null
       navigator.clipboard.writeText(buildCurlCommand()).catch((e) => { curlError = String(e) })
@@ -1393,7 +1550,7 @@
       authToken: normalizedAuth.token,
       authApiKey: normalizedAuth.api_key,
       authKeyName: normalizedAuth.api_key_name,
-      authKeyIn: normalizedAuth.api_key_in === 'query' ? 'query' : 'header',
+      authKeyIn: normalizedAuth.api_key_in,
       oauth2AccessToken: normalizedAuth.oauth2_access_token,
       oauth2TokenType: normalizedAuth.oauth2_token_type || 'Bearer',
       oauth2RefreshToken: normalizedAuth.oauth2_refresh_token,
@@ -1673,7 +1830,7 @@
       authToken: normalizedAuth.token,
       authApiKey: normalizedAuth.api_key,
       authKeyName: normalizedAuth.api_key_name,
-      authKeyIn: normalizedAuth.api_key_in === 'query' ? 'query' : 'header',
+      authKeyIn: normalizedAuth.api_key_in,
       oauth2AccessToken: normalizedAuth.oauth2_access_token,
       oauth2TokenType: normalizedAuth.oauth2_token_type || 'Bearer',
       oauth2RefreshToken: normalizedAuth.oauth2_refresh_token,
@@ -1701,10 +1858,18 @@
   }
 
   function loadFromStore(data: SavedRequestData) {
+    if (showSaveDialog || discardDialog?.open) return
+    welcomeDismissed = true
     persistActiveDraft()
-    const existing = requestTabs.find((tab) => tab.requestId === data.id)
-    if (existing) {
-      switchRequestTab(existing.tabId)
+    const index = requestTabs.findIndex((tab) => tab.requestId === data.id)
+    if (index >= 0) {
+      const current = requestTabs[index]
+      const draft = current.dirty
+        ? { ...current, collectionId: data.collectionId }
+        : { ...current, ...restDraftFields(parseSavedDraft(data)), tabId: current.tabId, configTab: current.configTab }
+      requestTabs[index] = draft
+      activeRequestTabId = draft.tabId
+      applyDraft(draft)
       return
     }
 
@@ -1715,13 +1880,16 @@
   }
 
   async function openSaveDialog() {
+    if (guardApiKeyLocation() || guardUploadExport()) return
+    const originId = activeRequestTabId
     try {
       collections = await invoke<Collection[]>('list_collections')
     } catch (e) {
       error = `Could not load collections: ${String(e)}`
       return
     }
-    saveCollectionId = currentCollectionId || collections[0]?.id || ''
+    if (activeRequestTabId !== originId || discardDialog.open) return
+    saveCollectionId = collections.find((collection) => collection.id === currentCollectionId)?.id ?? collections[0]?.id ?? ''
     newCollectionName = collections.length === 0 && url === '900api://local-example/hello' ? 'Getting Started' : ''
     saveError = null
     if (!saveName.trim()) saveName = `${method} ${url}`
@@ -1729,6 +1897,7 @@
   }
 
   function saveOrPrompt() {
+    if (guardApiKeyLocation() || guardUploadExport()) return
     if (savingRequest || showSaveDialog) return
     if (currentRequestId && currentCollectionId && saveName.trim()) {
       saveCollectionId = currentCollectionId
@@ -1739,12 +1908,13 @@
   }
 
   async function saveRequest() {
+    if (guardApiKeyLocation() || guardUploadExport()) return
     if (savingRequest || !saveName.trim() || (!saveCollectionId && !newCollectionName.trim())) return
     savingRequest = true
     saveError = null
     const originId = activeRequestTabId
     const draft = snapshotCurrentDraft()
-    const savedSnapshot = JSON.stringify(draft)
+    const savedSnapshot = JSON.stringify(restDraftFields(draft))
     let targetCollectionId = saveCollectionId
     let savedId = draft.requestId
     const payload = {
@@ -1772,7 +1942,7 @@
       const index = requestTabs.findIndex((tab) => tab.tabId === originId)
       if (index !== -1) {
         const current = requestTabs[index]
-        const unchanged = JSON.stringify(current) === savedSnapshot
+        const unchanged = JSON.stringify(restDraftFields({ ...current, configTab: draft.configTab })) === savedSnapshot
         requestTabs[index] = { ...current, requestId: savedId, collectionId: targetCollectionId, dirty: unchanged ? false : current.dirty }
         requestTabs = requestTabs
         if (activeRequestTabId === originId) {
@@ -1781,11 +1951,26 @@
           if (unchanged) currentDirty = false
         }
       }
+      saveNotices.delete(originId)
       showSaveDialog = false
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
-      saveError = String(e)
-      if (!showSaveDialog && activeRequestTabId === originId) error = String(e)
+      if (draft.requestId && String(e) === `Not found: Request ${draft.requestId}`) {
+        const index = requestTabs.findIndex((tab) => tab.tabId === originId)
+        if (index >= 0) {
+          requestTabs[index] = { ...requestTabs[index], requestId: null, collectionId: null, dirty: true }
+          if (activeRequestTabId === originId) {
+            currentRequestId = null
+            currentCollectionId = null
+            currentDirty = true
+          }
+          showSaveDialog = false
+          saveNotices.set(originId, 'The saved request was removed. Your edits are still in this tab. Choose a collection the next time you save.')
+        }
+      } else {
+        saveError = String(e)
+        if (!showSaveDialog && activeRequestTabId === originId) error = String(e)
+      }
     } finally {
       savingRequest = false
     }
@@ -1809,6 +1994,7 @@
   let collectionOptions = $derived(flattenCollectionOptions())
 
   function openHistoryEntry(entry: HistoryEntry) {
+    welcomeDismissed = true
     persistActiveDraft()
     let draft: RequestDraft | null = null
     try {
@@ -1832,6 +2018,81 @@
     applyDraft(draft)
   }
 
+  let storageWarning = $state<string | null>(null)
+  let initialRecoveryStored = true
+  let recoveryWarningPending = false
+
+  try {
+    const raw = isPrivateSession() ? null : window.localStorage.getItem(REST_DRAFT_STORAGE_KEY)
+    const restored = restoreRestDrafts(raw)
+    if (raw !== null && restored.session) {
+      const migrated = persistRestDraftSnapshot(window.localStorage, serializeRestDrafts(restored.session))
+      if (!migrated.saved) {
+        initialRecoveryStored = false
+        recoveryWarningPending = true
+        storageWarning = migrated.invalidated
+        ? 'Draft recovery could not be stored. The old recovery copy was removed.'
+        : 'Draft recovery could not be updated or removed. Old data may remain on this device.'
+      }
+    } else if (raw !== null) {
+      try { window.localStorage.removeItem(REST_DRAFT_STORAGE_KEY) } catch {
+        initialRecoveryStored = false
+        recoveryWarningPending = true
+        storageWarning = 'Old draft recovery data could not be removed from this device.'
+      }
+    }
+    if (restored.invalid && !recoveryWarningPending) storageWarning = 'Some REST draft data could not be restored.'
+    if (restored.session) {
+      const { tabs, activeTabId } = restored.session
+      const restoredTabs = tabs.map((draft) => ({ ...draft, ...emptyResponse }))
+      requestTabs = restoredTabs
+      activeRequestTabId = activeTabId
+      welcomeDismissed = restored.session.welcomeDismissed
+      applyDraft(restoredTabs.find((tab) => tab.tabId === activeTabId) ?? restoredTabs[0])
+    }
+  } catch {
+    storageWarning = 'REST draft storage is unavailable.'
+  }
+
+  function serializeRequestTabs() {
+    return serializeRestDrafts({
+      tabs: requestTabs.map((tab) => tab.tabId === activeRequestTabId ? snapshotCurrentRequest() : tab),
+      activeTabId: activeRequestTabId,
+      welcomeDismissed,
+    })
+  }
+
+  $effect(() => () => {
+    invalidatePicker()
+    for (const rows of uploads.values()) for (const row of rows) releaseUpload(row.token)
+  })
+
+  let previousDraftSnapshot = isPrivateSession() || !initialRecoveryStored ? '' : serializeRequestTabs()
+  $effect.pre(() => {
+    if (isPrivateSession()) return
+    const snapshot = serializeRequestTabs()
+    if (snapshot === previousDraftSnapshot) return
+    try {
+      const result = persistRestDraftSnapshot(window.localStorage, snapshot)
+      if (result.saved) {
+        previousDraftSnapshot = snapshot
+        storageWarning = null
+      } else {
+        previousDraftSnapshot = ''
+        storageWarning = result.invalidated
+          ? 'Draft recovery could not be saved. The old recovery copy was removed. Save your changes to a collection before quitting.'
+          : 'Draft recovery could not be saved or removed. An older copy may remain on this device.'
+      }
+    } catch {
+      storageWarning = 'Draft recovery storage is unavailable. An older copy may remain on this device.'
+    }
+  })
+
+  $effect(() => {
+    void activeRequestTabId
+    requestSelection.invalidate()
+  })
+
   const unsubLoad = loadRequestStore.subscribe((data) => {
     if (data) loadFromStore(data)
   })
@@ -1840,18 +2101,24 @@
   })
 
   $effect(() => {
-    const newRequestHandler = (event: Event) => {
-      const detail = (event as CustomEvent<{ collectionId?: string }>).detail
-      if (!showSaveDialog) newRequestTab(detail?.collectionId ?? null)
+    const whileEditing = <T>(run: (argument: T) => void) => (argument: T) => {
+      if (!discardDialog.open) run(argument)
     }
-    const localHandler = () => { if (!showSaveDialog) openLocalExample() }
-    const sendHandler = () => sendRequest()
-    const saveHandler = () => saveOrPrompt()
-    const duplicateHandler = () => { if (!showSaveDialog) duplicateActiveTab() }
-    const closeHandler = () => { if (!showSaveDialog) closeRequestTab() }
-    const historyHandler = (event: Event) => { if (!showSaveDialog) openHistoryEntry((event as CustomEvent<HistoryEntry>).detail) }
-    const importCurlHandler = () => openImportCurlDialog()
-    const codeSnippetsHandler = () => openCodeDialog()
+    const newRequestHandler = whileEditing((event: Event) => {
+      const detail = (event as CustomEvent<{ collectionId?: string }>).detail
+      if (!showSaveDialog) {
+        if (!welcomeDismissed && emptyCollections && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty && !detail?.collectionId) void startFirstRequest()
+        else { welcomeDismissed = true; newRequestTab(detail?.collectionId ?? null) }
+      }
+    })
+    const localHandler = whileEditing(() => { if (!showSaveDialog) openLocalExample() })
+    const sendHandler = whileEditing(() => { welcomeDismissed = true; sendRequest() })
+    const saveHandler = whileEditing(() => { welcomeDismissed = true; saveOrPrompt() })
+    const duplicateHandler = whileEditing(() => { if (!showSaveDialog) duplicateActiveTab() })
+    const closeHandler = () => closeRequestTab()
+    const historyHandler = whileEditing((event: Event) => { if (!showSaveDialog) openHistoryEntry((event as CustomEvent<HistoryEntry>).detail) })
+    const importCurlHandler = whileEditing(() => openImportCurlDialog())
+    const codeSnippetsHandler = whileEditing(() => openCodeDialog())
 
     window.addEventListener('900api:try-local-request', localHandler)
     window.addEventListener('900api:new-request', newRequestHandler)
@@ -1878,6 +2145,40 @@
   })
 </script>
 
+{#if !$privateSessionStore && (authType !== 'none' || headers.some(row => isSensitiveCredentialKey(row.key)) || params.some(row => isSensitiveCredentialKey(row.key)))}
+  <p class="border-b border-border bg-surface px-3 py-1 text-xs text-text-muted">Draft recovery clears recognized credential fields. Use variables or re-enter credentials after restarting.</p>
+{/if}
+
+{#if storageWarning}
+  <p role="alert" class="border-b border-border bg-surface px-3 py-2 text-sm text-warning">{storageWarning}</p>
+{/if}
+
+<dialog
+  bind:this={discardDialog}
+  aria-labelledby="discard-request-title"
+  aria-describedby="discard-request-description"
+  onclose={() => { if (!discardDialog.open) pendingDiscard = null }}
+  onkeydown={(event) => {
+    if (event.metaKey || event.ctrlKey) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }}
+  class="m-auto w-96 max-w-[calc(100%-2rem)] rounded-lg border border-border bg-bg p-6 text-text shadow-xl backdrop:bg-black/50"
+>
+  <h2 id="discard-request-title" class="text-lg font-semibold">Discard unsaved changes?</h2>
+  <p id="discard-request-description" class="mt-2 text-sm text-text-muted">
+    Closing {pendingDiscard ? tabTitle(pendingDiscard) : 'this tab'} will discard its unsaved changes.
+  </p>
+  <div class="mt-5 flex justify-end gap-2">
+    <button class="rounded-md border border-border bg-surface px-4 py-2 text-sm" onclick={() => discardDialog.close()}>Keep editing</button>
+    <button class="rounded-md bg-error px-4 py-2 text-sm font-medium text-white" onclick={discardRequestTab}>Discard changes</button>
+  </div>
+</dialog>
+
+{#if embedded && emptyCollections && !welcomeDismissed && requestTabs.length === 1 && activeRequestTabId === initialDraft.tabId && !snapshotCurrentDraft().dirty}
+  <Welcome onOffline={openLocalExample} {onImport} onNew={startFirstRequest} />
+{:else}
 <div class="flex h-full min-h-0 flex-col {embedded ? '' : 'bg-bg'}">
   <datalist id="env-variable-suggestions">
     {#each envSuggestions as suggestion (suggestion)}
@@ -1919,22 +2220,25 @@
       type="text"
       class="min-w-0 flex-1 rounded-md border border-border bg-surface px-3 py-2 text-sm font-mono outline-none focus:border-accent"
       placeholder="https://api.example.com/endpoint"
+      bind:this={requestUrlInput}
       bind:value={url}
       list="env-variable-suggestions"
       oninput={markDirty}
-      onkeydown={(e) => e.key === 'Enter' && sendRequest()}
+      onkeydown={(e) => e.key === 'Enter' && !e.ctrlKey && !e.metaKey && sendRequest()}
     />
     <button
-      class="flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
-      onclick={sendRequest}
-      disabled={loading || !url.trim()}
+      class="flex items-center gap-2 rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 {loading ? 'border-border bg-surface hover:bg-surface-hover' : 'border-transparent bg-accent text-white hover:bg-accent-hover'}"
+      bind:this={sendButton}
+      onclick={() => loading ? cancelAttempt(activeRequestTabId) : sendRequest()}
+      disabled={!loading && (!url.trim() || pendingPicker?.tabId === activeRequestTabId)}
     >
       {#if loading}
         <LoaderCircle class="h-4 w-4 animate-spin" />
+        {$t('common.cancel')}
       {:else}
         <Send class="h-4 w-4" />
+        {$t('common.send')}
       {/if}
-      Send
     </button>
     <button
       class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-sm font-medium text-text-muted transition-colors hover:text-text"
@@ -1942,7 +2246,7 @@
       title="Save to collection"
     >
       <Save class="h-4 w-4" />
-      Save
+      {$t('common.save')}
     </button>
   </div>
 
@@ -1956,7 +2260,7 @@
       aria-label="Request name"
       placeholder="Request name"
     />
-    {#if url === '900api://local-example/hello'}<span class="text-xs text-text-muted">Send to try locally.</span>{/if}
+    {#if url === '900api://local-example/hello'}<span class="text-xs text-text-muted">{$t('welcome.sendHint')}</span>{/if}
     <div class="ml-auto flex shrink-0 items-center">
       <button class="flex items-center gap-1 px-2 py-2 text-xs text-text-muted hover:text-text" onclick={openImportCurlDialog} title="Import cURL">
         <Upload class="h-3.5 w-3.5" />
@@ -1973,6 +2277,10 @@
     </div>
   </div>
 
+  {#if saveNotices.get(activeRequestTabId)}
+    <div role="alert" class="px-4 py-2 text-sm text-warning">{saveNotices.get(activeRequestTabId)}</div>
+  {/if}
+  {#if uploadMessage}<div role="alert" class="px-4 py-2 text-sm text-warning">{uploadMessage}</div>{/if}
   {#if curlError}<div role="alert" class="px-4 py-2 text-xs text-warning">{curlError}</div>{/if}
 
   <div class="flex shrink-0 overflow-x-auto border-b border-border">
@@ -2066,10 +2374,15 @@
         </div>
       {:else if configTab === 'body'}
         <div class="space-y-3">
+          {#if pendingPicker?.tabId === activeRequestTabId}
+            <p role="status" class="text-xs text-text-muted">Waiting for file selection to finish...</p>
+          {/if}
           <div class="flex flex-wrap gap-2">
             {#each bodyTypes as bt (bt)}
               <button
                 class="rounded px-3 py-1 text-xs transition-colors {bodyType === bt ? 'bg-accent text-white' : 'bg-surface text-text-muted hover:text-text'}"
+                aria-pressed={bodyType === bt}
+                disabled={loading && activeUploads.length > 0}
                 onclick={() => selectBodyType(bt)}
               >
                 {bt === 'x_www_form_urlencoded' ? 'x-www-form-urlencoded' : bt === 'form_data' ? 'form-data' : bt}
@@ -2100,17 +2413,32 @@
                 </div>
               {/each}
               <button class="text-sm text-accent hover:text-accent-hover" onclick={addBodyField}>+ Add Field</button>
-              {#if bodyType === 'form_data'}
-                <p class="text-xs text-text-muted">Multipart fields are text only. File parts are not stored in portable collections.</p>
-              {/if}
             </div>
-          {:else if bodyType !== 'none'}
+          {:else if bodyType !== 'none' && bodyType !== 'binary'}
             <textarea
               class="h-64 w-full rounded border border-border bg-surface p-3 font-mono text-sm outline-none focus:border-accent"
               placeholder={bodyType === 'json' ? '{\n  "key": "value"\n}' : 'Enter body content...'}
               bind:value={body}
               oninput={markDirty}
             ></textarea>
+          {/if}
+          {#if bodyType === 'form_data' || bodyType === 'binary'}
+            <div class="space-y-2">
+              {#each activeUploads as file (file.id)}
+                <div class="flex flex-wrap items-center gap-2 rounded border border-border p-2 text-sm">
+                  {#if bodyType === 'form_data'}
+                    <input class="min-w-32 flex-1 rounded border border-border bg-surface px-2 py-1" aria-label="File field name" placeholder="File field name" value={file.field} oninput={(event) => renameFileField(file.id, event.currentTarget.value)} />
+                  {/if}
+                  <span class="min-w-0 flex-1 truncate" title={file.name}>{file.name ? `${file.name} (${formatSize(file.size ?? 0)})` : 'File needs reattachment'}</span>
+                  <button class="text-accent disabled:opacity-50" disabled={loading} onclick={() => pickUpload(file.id)}>{file.token ? 'Replace' : 'Reattach'}</button>
+                  <button class="text-error disabled:opacity-50" disabled={loading} onclick={() => removeUpload(file.id)}>Remove</button>
+                </div>
+              {/each}
+              {#if activeUploads.length < (bodyType === 'binary' ? 1 : 8)}
+                <button class="rounded border border-border bg-surface px-2 py-1 text-xs text-accent hover:bg-surface-hover disabled:opacity-50" disabled={loading} onclick={() => pickUpload()}>Add file</button>
+              {/if}
+              <p class="text-xs text-text-muted">{bodyType === 'binary' ? 'One file up to 16 MiB.' : 'Up to 8 files, 16 MiB total.'} Choose files again after restart. Uploads skip history.</p>
+            </div>
           {/if}
         </div>
       {:else if configTab === 'auth'}
@@ -2137,10 +2465,16 @@
               <div class="flex gap-2">
                 <input type="text" class="flex-1 rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" placeholder="Key name" bind:value={authKeyName} oninput={markDirty} />
                 <select class="rounded border border-border bg-surface px-3 py-2 text-sm" bind:value={authKeyIn} onchange={markDirty}>
+                  {#if authKeyIn !== 'header' && authKeyIn !== 'query'}
+                    <option value={authKeyIn} disabled>Choose location</option>
+                  {/if}
                   <option value="header">Header</option>
                   <option value="query">Query Param</option>
                 </select>
               </div>
+              {#if authKeyIn !== 'header' && authKeyIn !== 'query'}
+                <p role="alert" class="text-xs text-error">Choose Header or Query Param before sending, saving, or generating code.</p>
+              {/if}
               <input type="password" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm font-mono outline-none focus:border-accent" placeholder="API Key value" bind:value={authApiKey} list="env-variable-suggestions" oninput={markDirty} />
             </div>
           {:else if authType === 'o_auth2'}
@@ -2259,8 +2593,8 @@
                 <input type="checkbox" class="accent-accent" bind:checked={settingsVerifySsl} onchange={markDirty} />
               </label>
               <label class="flex items-center justify-between gap-4 rounded border border-border bg-bg px-3 py-2">
-                <span class="text-sm">Use local cookie jar</span>
-                <input type="checkbox" class="accent-accent" bind:checked={settingsUseCookieJar} onchange={markDirty} />
+                <span class="text-sm">Use local cookie jar {#if $privateSessionStore}<span class="text-text-muted">(bypassed in shared-computer mode)</span>{/if}</span>
+                <input type="checkbox" class="accent-accent" checked={settingsUseCookieJar && !$privateSessionStore} disabled={$privateSessionStore} onchange={(event) => { settingsUseCookieJar = event.currentTarget.checked; markDirty() }} />
               </label>
             </div>
           </div>
@@ -2510,6 +2844,8 @@
   </div>
 </div>
 
+{/if}
+
 {#if showSaveDialog}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" role="button" tabindex="0" onclick={() => { if (!savingRequest) showSaveDialog = false }} onkeydown={(e) => { if (e.key === 'Escape' && !savingRequest) showSaveDialog = false }}>
     <div class="w-96 rounded-lg border border-border bg-bg p-6 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="save-request-title" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape' && !savingRequest) showSaveDialog = false; e.stopPropagation() }}>
@@ -2517,7 +2853,7 @@
       <fieldset class="space-y-3" disabled={savingRequest}>
         <div>
           <label for="save-name-input" class="mb-1 block text-xs font-medium text-text-muted">Name</label>
-          <input id="save-name-input" type="text" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveName} placeholder="Request name" />
+          <input id="save-name-input" type="text" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveName} oninput={markDirty} placeholder="Request name" />
         </div>
         <div>
           <label for="save-collection-select" class="mb-1 block text-xs font-medium text-text-muted">Collection</label>

@@ -5,6 +5,11 @@ use axum::{
     response::Response,
     Router,
 };
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo},
+    server::conn::auto::Builder,
+    service::TowerToHyperService,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -56,7 +61,8 @@ pub struct MockServerState {
 pub struct MockServer {
     pub config: MockServerConfig,
     pub request_count: Arc<AtomicU64>,
-    pub shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 pub type MockManager = Arc<RwLock<HashMap<u16, MockServer>>>;
@@ -110,50 +116,85 @@ pub async fn start_mock_server(
     let addr = SocketAddr::new(bind_ip, port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .map_err(|e| MockError::Server(e.to_string()))?;
+        .map_err(|error| MockError::Server(error.to_string()))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| MockError::Server(error.to_string()))?
+        .port();
 
-    // Store server
-    {
-        let mut servers = manager.write().unwrap_or_else(|e| e.into_inner());
-        servers.insert(
-            port,
-            MockServer {
-                config: MockServerConfig {
-                    bind_host: Some(bind_host),
-                    ..config.clone()
-                },
-                request_count: request_count.clone(),
-                shutdown: Some(shutdown_tx),
-            },
-        );
+    let mut servers = manager.write().unwrap_or_else(|e| e.into_inner());
+    if servers.contains_key(&port) {
+        return Err(MockError::PortInUse(port));
     }
-
-    let manager_clone = manager.clone();
-
-    tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = shutdown_rx.await;
-            })
-            .await
-            .ok();
-
-        // Clean up
-        let mut servers = manager_clone.write().unwrap_or_else(|e| e.into_inner());
-        servers.remove(&port);
-    });
-
+    let task = tokio::spawn(serve_mock(listener, app, shutdown_rx));
+    servers.insert(
+        port,
+        MockServer {
+            config: MockServerConfig {
+                bind_host: Some(bind_host),
+                port,
+                ..config
+            },
+            request_count,
+            shutdown: shutdown_tx,
+            task,
+        },
+    );
     Ok(())
 }
 
-pub fn stop_mock_server(manager: &MockManager, port: u16) -> Result<(), MockError> {
-    let mut servers = manager.write().unwrap_or_else(|e| e.into_inner());
-    if let Some(mut server) = servers.remove(&port) {
-        if let Some(shutdown) = server.shutdown.take() {
-            let _ = shutdown.send(());
+async fn serve_mock(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    mut shutdown: tokio::sync::oneshot::Receiver<()>,
+) {
+    // Own each connection so stopping the listener also interrupts held or delayed responses.
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            accepted = listener.accept() => match accepted {
+                Ok((socket, _)) => {
+                    let service = TowerToHyperService::new(app.clone());
+                    connections.spawn(async move {
+                        let _ = Builder::new(TokioExecutor::new())
+                            .serve_connection(TokioIo::new(socket), service).await;
+                    });
+                }
+                Err(error) => {
+                    log::warn!("Mock server accept failed: {error}");
+                    tokio::select! {
+                        _ = &mut shutdown => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                    }
+                }
+            },
         }
     }
-    Ok(())
+    drop(listener);
+    connections.shutdown().await;
+}
+
+pub async fn stop_mock_servers(manager: &MockManager, port: Option<u16>) {
+    let servers: Vec<_> = {
+        let mut running = manager.write().unwrap_or_else(|e| e.into_inner());
+        match port {
+            Some(port) => running.remove(&port).into_iter().collect(),
+            None => running.drain().map(|(_, server)| server).collect(),
+        }
+    };
+    let tasks: Vec<_> = servers
+        .into_iter()
+        .map(|server| {
+            let _ = server.shutdown.send(());
+            server.task
+        })
+        .collect();
+    for task in tasks {
+        let _ = task.await;
+    }
 }
 
 pub fn get_mock_server_state(

@@ -1,4 +1,5 @@
 mod auth;
+mod backup;
 mod commands;
 mod db;
 mod docs;
@@ -15,6 +16,8 @@ mod sse;
 mod sync;
 mod team;
 mod test_runner;
+mod uploads;
+mod user_files;
 mod websocket;
 
 use std::sync::Mutex;
@@ -22,8 +25,15 @@ use tauri::Manager;
 
 pub struct AppState {
     pub db: Mutex<Option<db::Database>>,
-    pub ws_manager: websocket::WsManager,
-    pub sse_manager: sse::SseManager,
+    pub history_generation: std::sync::atomic::AtomicU64,
+    uploads: uploads::UploadStore,
+    pending_backup_restore: backup::PendingRestore,
+    pub rest_requests: commands::RestRequests,
+    test_runs: test_runner::TestRuns,
+    session_services: tokio::sync::Mutex<()>,
+    session_service_generation: std::sync::atomic::AtomicU64,
+    ws_manager: websocket::WsManager,
+    sse_manager: sse::SseManager,
     pub mock_manager: mock::MockManager,
     pub sync_manager: std::sync::Arc<sync::SyncManager>,
     pub plugin_manager: plugins::PluginManager,
@@ -39,6 +49,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             db: Mutex::new(None),
+            history_generation: std::sync::atomic::AtomicU64::default(),
+            uploads: uploads::UploadStore::default(),
+            pending_backup_restore: backup::PendingRestore::default(),
+            rest_requests: commands::RestRequests::default(),
+            test_runs: test_runner::TestRuns::default(),
+            session_services: tokio::sync::Mutex::new(()),
+            session_service_generation: std::sync::atomic::AtomicU64::default(),
             ws_manager: websocket::create_ws_manager(),
             sse_manager: sse::create_sse_manager(),
             mock_manager: mock::create_mock_manager(),
@@ -85,6 +102,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_version,
             commands::send_request,
+            uploads::choose_upload_file,
+            uploads::release_upload_file,
+            commands::prepare_rest_request,
+            commands::cancel_rest_request,
             commands::send_graphql,
             commands::introspect_graphql_schema,
             commands::list_collections,
@@ -98,7 +119,10 @@ pub fn run() {
             commands::update_environment,
             commands::list_history,
             commands::clear_history,
+            commands::reset_private_session,
             commands::list_requests,
+            commands::list_request_summaries,
+            commands::get_saved_request,
             commands::create_request,
             commands::update_request,
             commands::delete_request,
@@ -106,12 +130,15 @@ pub fn run() {
             commands::create_response_example,
             commands::delete_response_example,
             commands::move_request,
+            backup::export_workspace_backup,
+            backup::choose_workspace_backup,
+            backup::discard_workspace_backup,
+            backup::restore_workspace_backup,
             commands::export_collection,
             commands::export_openapi,
-            commands::import_collection_file,
+            commands::import_selected_collection,
             commands::run_test_script,
-            commands::import_postman,
-            commands::import_openapi,
+            commands::get_session_service_generation,
             commands::ws_connect,
             commands::ws_send,
             commands::ws_disconnect,
@@ -124,6 +151,7 @@ pub fn run() {
             commands::mock_stop,
             commands::mock_get_state,
             commands::mock_list_servers,
+            commands::sync_choose_and_trust_directory,
             commands::sync_set_config,
             commands::sync_get_config,
             commands::sync_export_collection,
@@ -140,7 +168,7 @@ pub fn run() {
             commands::generate_all_docs,
             commands::docs_to_markdown,
             commands::docs_to_html,
-            commands::write_text_file,
+            user_files::save_text_export,
             commands::plugin_list,
             commands::plugin_get,
             commands::plugin_install,

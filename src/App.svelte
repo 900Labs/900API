@@ -1,5 +1,6 @@
 <script lang="ts">
   import Sidebar from './components/Sidebar.svelte'
+  import { privateSession, privacyResetGeneration } from './lib/privacy'
   import AppMenuBar from './components/workspace/AppMenuBar.svelte'
   import CommandPalette, { type CommandAction } from './components/workspace/CommandPalette.svelte'
   import WorkspaceShell from './components/workspace/WorkspaceShell.svelte'
@@ -16,8 +17,9 @@
   import SettingsView from './components/requests/Settings.svelte'
   import PluginManager from './components/requests/PluginManager.svelte'
   import TeamWorkflows from './components/requests/TeamWorkflows.svelte'
-  import { activeEnvironmentStore, loadRequestStore } from './lib/stores'
+  import { activeEnvironmentStore, loadRequestStore, requestSelection } from './lib/stores'
   import { invoke } from './lib/tauri'
+  import { latestRefresh } from './lib/latest'
 
   type ViewName = 'requests' | 'graphql' | 'websocket' | 'sse' | 'grpc' | 'mock' | 'sync' | 'collections' | 'environments' | 'tests' | 'docs' | 'plugins' | 'team' | 'settings'
 
@@ -46,6 +48,8 @@
     test_script: string
   }
 
+  type RequestSummary = Pick<SavedRequest, 'id' | 'collection_id' | 'name' | 'method' | 'url'>
+
   type Environment = {
     id: string
     name: string
@@ -64,10 +68,12 @@
   }
 
   let activeView = $state<ViewName>('requests')
-  let appVersion = $state('0.3.0')
+  let appVersion = $state('0.4.0')
   let showCommandPalette = $state(false)
   let collections = $state<Collection[]>([])
-  let savedRequests = $state<SavedRequest[]>([])
+  let savedRequests = $state<RequestSummary[]>([])
+  const searchRefresh = latestRefresh()
+  let requestOpenError = $state<string | null>(null)
   let environments = $state<Environment[]>([])
   let historyEntries = $state<HistoryEntry[]>([])
   let searchIndexError = $state<string | null>(null)
@@ -77,8 +83,12 @@
   }
 
   function openRestAndDispatch(name: string) {
+    requestSelection.invalidate()
     activeView = 'requests'
-    setTimeout(() => dispatchClientAction(name), 0)
+    // The REST editor stays mounted. Check the current tab and pending picker
+    // now, before a picker completion or tab switch can change what Send means.
+    if (name === 'send-request') dispatchClientAction(name)
+    else setTimeout(() => dispatchClientAction(name), 0)
   }
 
   function shortUrl(value: string): string {
@@ -106,9 +116,11 @@
     }
   }
 
+  let collectionsById = $derived(new Map(collections.map((collection) => [collection.id, collection])))
+
   function collectionPath(collectionId: string | null | undefined): string {
     if (!collectionId) return 'No collection'
-    const byId = new Map(collections.map((collection) => [collection.id, collection]))
+    const byId = collectionsById
     const parts: string[] = []
     let current = byId.get(collectionId)
     const seen = new Set<string>()
@@ -120,29 +132,47 @@
     return parts.join(' / ') || 'Collection'
   }
 
-  function openSavedRequest(request: SavedRequest) {
+  $effect(() => {
+    void activeView
+    void $privacyResetGeneration
+    requestSelection.invalidate()
+    requestOpenError = null
+  })
+
+  async function openSavedRequest(id: string) {
+    const selection = requestSelection.begin()
+    let request: SavedRequest
+    requestOpenError = null
+    try {
+      request = await invoke<SavedRequest>('get_saved_request', { id })
+      if (!request) throw new Error('Saved request no longer exists')
+    } catch (e) {
+      if (!requestSelection.isCurrent(selection)) return
+      requestOpenError = `Could not open saved request: ${String(e)}`
+      return
+    }
+    if (!requestSelection.isCurrent(selection)) return
     activeView = 'requests'
-    setTimeout(() => {
-      loadRequestStore.set({
-        id: request.id,
-        collectionId: request.collection_id,
-        name: request.name,
-        method: request.method,
-        url: request.url,
-        headers: request.headers,
-        params: request.params,
-        bodyType: request.body_type,
-        body: request.body,
-        authType: request.auth_type,
-        authConfig: request.auth_config,
-        settings: request.settings || '{}',
-        preRequestScript: request.pre_request_script,
-        testScript: request.test_script,
-      })
-    }, 0)
+    loadRequestStore.set({
+      id: request.id,
+      collectionId: request.collection_id,
+      name: request.name,
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      params: request.params,
+      bodyType: request.body_type,
+      body: request.body,
+      authType: request.auth_type,
+      authConfig: request.auth_config,
+      settings: request.settings || '{}',
+      preRequestScript: request.pre_request_script,
+      testScript: request.test_script,
+    })
   }
 
   function openHistoryEntry(entry: HistoryEntry) {
+    requestSelection.invalidate()
     activeView = 'requests'
     setTimeout(() => {
       window.dispatchEvent(new CustomEvent('900api:open-history', { detail: entry }))
@@ -162,37 +192,46 @@
   }
 
   async function loadSearchIndex() {
+    const generation = searchRefresh.begin()
     searchIndexError = null
     try {
-      const [loadedCollections, loadedEnvironments, loadedHistory] = await Promise.all([
+      const [loadedCollections, loadedEnvironments, loadedHistory, loadedRequests] = await Promise.all([
         invoke<Collection[]>('list_collections'),
         invoke<Environment[]>('list_environments'),
         invoke<HistoryEntry[]>('list_history', { limit: 100 }),
+        invoke<RequestSummary[]>('list_request_summaries'),
       ])
+      if (!searchRefresh.isCurrent(generation)) return
       collections = loadedCollections
       environments = loadedEnvironments
       historyEntries = loadedHistory
-      const requestGroups = await Promise.all(
-        loadedCollections.map(async (collection) => {
-          try {
-            return await invoke<SavedRequest[]>('list_requests', { collectionId: collection.id })
-          } catch {
-            return []
-          }
-        }),
-      )
-      savedRequests = requestGroups.flat()
+      savedRequests = loadedRequests
     } catch (e) {
-      searchIndexError = String(e)
+      if (searchRefresh.isCurrent(generation)) {
+        savedRequests = []
+        collections = []
+        environments = []
+        historyEntries = []
+        searchIndexError = String(e)
+      }
     }
+  }
+
+  function searchDataChanged() {
+    searchRefresh.invalidate()
+    savedRequests = []
+    collections = []
+    environments = []
+    historyEntries = []
+    if (showCommandPalette) void loadSearchIndex()
   }
 
   let baseCommandActions = $derived<CommandAction[]>([
     { id: 'new-request', group: 'File', label: 'New REST request', shortcut: 'Ctrl N', run: () => openRestAndDispatch('new-request') },
     { id: 'save-request', group: 'File', label: 'Save active request', shortcut: 'Ctrl S', run: () => openRestAndDispatch('save-request') },
     { id: 'import-curl', group: 'File', label: 'Import cURL', run: () => openRestAndDispatch('import-curl') },
-    { id: 'import-collection', group: 'File', label: 'Import collection', run: () => openRestAndDispatch('import-collection') },
-    { id: 'new-collection', group: 'File', label: 'New collection', run: () => openRestAndDispatch('new-collection') },
+    { id: 'import-collection', group: 'File', label: 'Import collection', run: () => openRestAndDispatch('workspace-import-collection') },
+    { id: 'new-collection', group: 'File', label: 'New collection', run: () => openRestAndDispatch('workspace-new-collection') },
     { id: 'send-request', group: 'Request', label: 'Send active request', shortcut: 'Ctrl Enter', run: () => openRestAndDispatch('send-request') },
     { id: 'open-code-snippets', group: 'Request', label: 'Generate code snippet', run: () => openRestAndDispatch('open-code-snippets') },
     { id: 'duplicate-request-tab', group: 'Request', label: 'Duplicate request tab', run: () => openRestAndDispatch('duplicate-request-tab') },
@@ -216,7 +255,7 @@
       group: 'Requests',
       label: `${request.method} ${request.name}`,
       detail: `${collectionPath(request.collection_id)} · ${request.url}`,
-      run: () => openSavedRequest(request),
+      run: () => { void openSavedRequest(request.id) },
     })),
     ...historyEntries.map((entry) => ({
       id: `history-${entry.id}`,
@@ -277,7 +316,6 @@
 
   $effect(() => {
     checkBackend()
-    loadSearchIndex()
   })
 
   $effect(() => {
@@ -285,6 +323,20 @@
   })
 
   $effect(() => {
+    const unsubscribe = loadRequestStore.subscribe((request) => {
+      if (request) {
+        requestSelection.invalidate()
+        activeView = 'requests'
+      }
+    })
+
+    function openCollectionRequest(event: Event) {
+      requestSelection.invalidate()
+      if (activeView === 'collections' && (event as CustomEvent<{ collectionId?: string }>).detail?.collectionId) {
+        activeView = 'requests'
+      }
+    }
+
     function handleKeydown(event: KeyboardEvent) {
       const modifier = event.metaKey || event.ctrlKey
       if (modifier && event.key.toLowerCase() === 'k') {
@@ -296,21 +348,27 @@
       } else if (modifier && event.key.toLowerCase() === 's') {
         event.preventDefault()
         openRestAndDispatch('save-request')
-      } else if (modifier && event.key === 'Enter') {
+      } else if (modifier && event.key.toLowerCase() === 'w' && activeView === 'requests') {
+        event.preventDefault()
+        dispatchClientAction('close-request-tab')
+      } else if (modifier && event.key === 'Enter' && activeView === 'requests') {
         event.preventDefault()
         openRestAndDispatch('send-request')
       }
     }
 
     window.addEventListener('keydown', handleKeydown)
-    window.addEventListener('900api:collections-changed', loadSearchIndex)
-    window.addEventListener('900api:history-changed', loadSearchIndex)
-    window.addEventListener('900api:environments-changed', loadSearchIndex)
+    window.addEventListener('900api:new-request', openCollectionRequest)
+    window.addEventListener('900api:collections-changed', searchDataChanged)
+    window.addEventListener('900api:history-changed', searchDataChanged)
+    window.addEventListener('900api:environments-changed', searchDataChanged)
     return () => {
+      unsubscribe()
       window.removeEventListener('keydown', handleKeydown)
-      window.removeEventListener('900api:collections-changed', loadSearchIndex)
-      window.removeEventListener('900api:history-changed', loadSearchIndex)
-      window.removeEventListener('900api:environments-changed', loadSearchIndex)
+      window.removeEventListener('900api:new-request', openCollectionRequest)
+      window.removeEventListener('900api:collections-changed', searchDataChanged)
+      window.removeEventListener('900api:history-changed', searchDataChanged)
+      window.removeEventListener('900api:environments-changed', searchDataChanged)
     }
   })
 </script>
@@ -319,20 +377,25 @@
   <Sidebar bind:activeView />
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     <AppMenuBar groups={menuGroups} onOpenPalette={() => (showCommandPalette = true)} />
-    {#if activeView === 'requests'}
+    {#if $privateSession}<button class="border-b border-border bg-accent/10 px-3 py-1 text-left text-xs text-accent" onclick={() => (activeView = 'settings')}>Shared-computer mode on · Clear session or change mode</button>{/if}
+    {#if requestOpenError}
+      <div role="alert" class="border-b border-border bg-error/10 px-3 py-2 text-sm text-error">{requestOpenError} <button class="underline" onclick={() => (requestOpenError = null)}>Dismiss</button></div>
+    {/if}
+    <div class={activeView === 'requests' ? 'min-h-0 flex-1' : 'hidden'}>
       <WorkspaceShell />
-    {:else if activeView === 'graphql'}
+    </div>
+    {#if activeView === 'graphql'}
       <GraphQLBuilder />
     {:else if activeView === 'websocket'}
-      <WebSocketClient />
+      {#key $privacyResetGeneration}<WebSocketClient />{/key}
     {:else if activeView === 'sse'}
-      <SseClient />
+      {#key $privacyResetGeneration}<SseClient />{/key}
     {:else if activeView === 'grpc'}
       <GrpcClient />
     {:else if activeView === 'mock'}
-      <MockServer />
+      {#key $privacyResetGeneration}<MockServer />{/key}
     {:else if activeView === 'sync'}
-      <GitSync />
+      {#key $privacyResetGeneration}<GitSync />{/key}
     {:else if activeView === 'collections'}
       <CollectionTree />
     {:else if activeView === 'environments'}

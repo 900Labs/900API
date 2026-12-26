@@ -34,269 +34,269 @@ pub struct WsConnectionState {
     pub messages: Vec<WsMessage>,
 }
 
-pub struct WsConnection {
-    pub state: WsConnectionState,
-    pub tx: tokio::sync::mpsc::Sender<String>,
+pub(crate) struct SessionConnection<S, T> {
+    pub(crate) state: S,
+    pub(crate) outbound: T,
+    pub(crate) task: tokio::task::JoinHandle<()>,
+    pub(crate) identity: uuid::Uuid,
 }
 
-pub type WsManager = Arc<Mutex<std::collections::HashMap<String, WsConnection>>>;
+pub(crate) type Connections<S, T> =
+    Arc<Mutex<std::collections::HashMap<String, SessionConnection<S, T>>>>;
+
+pub(crate) fn with_current<S, T, R>(
+    manager: &Connections<S, T>,
+    id: &str,
+    identity: uuid::Uuid,
+    operation: impl FnOnce(&mut S) -> R,
+) -> Option<R> {
+    let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
+    connections
+        .get_mut(id)
+        .filter(|connection| connection.identity == identity)
+        .map(|connection| operation(&mut connection.state))
+}
+
+pub(crate) fn finish_connection<S, T>(
+    manager: &Connections<S, T>,
+    id: &str,
+    identity: uuid::Uuid,
+    operation: impl FnOnce(S),
+) {
+    let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
+    if connections
+        .get(id)
+        .is_some_and(|connection| connection.identity == identity)
+    {
+        if let Some(connection) = connections.remove(id) {
+            operation(connection.state);
+        }
+    }
+}
+
+pub(crate) async fn stop_connections<S, T>(manager: &Connections<S, T>, id: Option<&str>) {
+    let tasks = {
+        let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
+        let tasks: Vec<_> = match id {
+            Some(id) => connections
+                .remove(id)
+                .into_iter()
+                .map(|connection| connection.task)
+                .collect(),
+            None => connections
+                .drain()
+                .map(|(_, connection)| connection.task)
+                .collect(),
+        };
+        for task in &tasks {
+            task.abort();
+        }
+        tasks
+    };
+    for task in tasks {
+        let _ = task.await;
+    }
+}
+
+pub(crate) type WsManager = Connections<WsConnectionState, tokio::sync::mpsc::Sender<String>>;
 
 const WS_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const WS_OUTBOUND_CAPACITY: usize = 256;
 
-pub fn create_ws_manager() -> WsManager {
-    Arc::new(Mutex::new(std::collections::HashMap::new()))
+pub(crate) fn create_ws_manager() -> WsManager {
+    Arc::default()
 }
 
-pub async fn connect_websocket(
-    app: AppHandle,
+pub(crate) fn connect_websocket(
+    app: Option<AppHandle>,
     manager: WsManager,
     id: String,
     url: String,
-) -> Result<(), WsError> {
-    // Check if already connected
-    {
-        let connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-        if connections.contains_key(&id) {
-            return Err(WsError::AlreadyExists(id));
-        }
+) -> Result<tokio::sync::oneshot::Receiver<Result<(), WsError>>, WsError> {
+    let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
+    if connections.contains_key(&id) {
+        return Err(WsError::AlreadyExists(id));
     }
-
-    // Emit connecting state
-    let _ = app.emit(
-        &format!("ws-{}-state", id),
-        WsConnectionState {
-            id: id.clone(),
-            url: url.clone(),
-            status: "connecting".to_string(),
-            error: None,
-            messages: vec![],
-        },
-    );
-
-    // Connect with a timeout so a half-open endpoint cannot hang the caller
-    let (ws_stream, _) = match tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_async(&url)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            let _ = app.emit(
-                &format!("ws-{}-state", id),
-                WsConnectionState {
-                    id: id.clone(),
-                    url: url.clone(),
-                    status: "error".to_string(),
-                    error: Some(e.to_string()),
-                    messages: vec![],
-                },
-            );
-            return Err(WsError::Ws(e.to_string()));
-        }
-        Err(_) => {
-            let error = format!(
-                "Connection timed out after {} seconds",
-                WS_CONNECT_TIMEOUT.as_secs()
-            );
-            let _ = app.emit(
-                &format!("ws-{}-state", id),
-                WsConnectionState {
-                    id: id.clone(),
-                    url: url.clone(),
-                    status: "error".to_string(),
-                    error: Some(error.clone()),
-                    messages: vec![],
-                },
-            );
-            return Err(WsError::Ws(error));
-        }
+    let identity = uuid::Uuid::new_v4();
+    let state = WsConnectionState {
+        id: id.clone(),
+        url: url.clone(),
+        status: "connecting".into(),
+        error: None,
+        messages: vec![],
     };
-
-    let (mut write, mut read) = ws_stream.split();
-
-    // Bounded channel so a stalled peer cannot grow memory without limit
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(WS_OUTBOUND_CAPACITY);
-
-    // Store connection, re-checking for a concurrent connect with the same id
-    {
-        let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-        if connections.contains_key(&id) {
-            drop(write);
-            return Err(WsError::AlreadyExists(id));
-        }
-        connections.insert(
-            id.clone(),
-            WsConnection {
-                state: WsConnectionState {
-                    id: id.clone(),
-                    url: url.clone(),
-                    status: "connected".to_string(),
-                    error: None,
-                    messages: vec![],
-                },
-                tx,
-            },
-        );
-    }
-
-    // Emit connected state
-    let _ = app.emit(
-        &format!("ws-{}-state", id),
-        WsConnectionState {
-            id: id.clone(),
-            url: url.clone(),
-            status: "connected".to_string(),
-            error: None,
-            messages: vec![],
-        },
-    );
-
-    let manager_clone = manager.clone();
-    let id_clone = id.clone();
-    let app_clone = app.clone();
-
-    // Spawn task to handle outgoing messages
-    let id_for_write = id.clone();
-    let manager_for_write = manager.clone();
-    let app_for_write = app.clone();
-    tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if write.send(Message::Text(msg.clone())).await.is_err() {
-                break;
-            }
-
-            // Record sent message
-            let ws_msg = WsMessage {
-                id: uuid::Uuid::new_v4().to_string(),
-                direction: "sent".to_string(),
-                content: msg,
-                message_type: "text".to_string(),
-                timestamp: chrono::Utc::now().timestamp_millis() as u64,
+    emit_state(app.as_ref(), &state);
+    let (ready, result) = tokio::sync::oneshot::channel();
+    let (outbound, mut incoming) = tokio::sync::mpsc::channel::<String>(WS_OUTBOUND_CAPACITY);
+    let task = tokio::spawn({
+        let manager = manager.clone();
+        let id = id.clone();
+        async move {
+            let socket = tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_async(&url)).await;
+            let socket = match socket {
+                Ok(Ok((socket, _))) => Ok(socket),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err(format!(
+                    "Connection timed out after {} seconds",
+                    WS_CONNECT_TIMEOUT.as_secs()
+                )),
             };
-
-            let event = format!("ws-{}-message", id_for_write);
-            let _ = app_for_write.emit(&event, &ws_msg);
-
-            let mut connections = manager_for_write.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(conn) = connections.get_mut(&id_for_write) {
-                conn.state.messages.push(ws_msg);
-                trim_messages(&mut conn.state.messages);
+            let socket = match socket {
+                Ok(socket) => socket,
+                Err(error) => {
+                    finish_connection(&manager, &id, identity, |mut state| {
+                        state.status = "error".into();
+                        state.error = Some(error.clone());
+                        emit_state(app.as_ref(), &state);
+                    });
+                    let _ = ready.send(Err(WsError::Ws(error)));
+                    return;
+                }
+            };
+            if with_current(&manager, &id, identity, |state| {
+                state.status = "connected".into();
+                emit_state(app.as_ref(), state);
+            })
+            .is_none()
+            {
+                return;
             }
-        }
-    });
-
-    // Spawn task to handle incoming messages
-    tokio::spawn(async move {
-        let mut closed_cleanly = false;
-        while let Some(msg_result) = read.next().await {
-            match msg_result {
-                Ok(msg) => {
-                    let (content, message_type) = match &msg {
-                        Message::Text(t) => (t.to_string(), "text"),
-                        Message::Binary(b) => (format!("[binary: {} bytes]", b.len()), "binary"),
-                        Message::Ping(_) => ("[ping]".to_string(), "ping"),
-                        Message::Pong(_) => ("[pong]".to_string(), "pong"),
-                        Message::Close(_) => {
-                            closed_cleanly = true;
-                            ("[closed]".to_string(), "close")
+            let _ = ready.send(Ok(()));
+            let (mut write, mut read) = socket.split();
+            let outgoing = async {
+                while let Some(text) = incoming.recv().await {
+                    write
+                        .send(Message::Text(text.clone()))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    record_message(app.as_ref(), &manager, &id, identity, "sent", text, "text");
+                }
+                Ok::<_, String>(())
+            };
+            let incoming = async {
+                while let Some(message) = read.next().await {
+                    let message = message.map_err(|error| error.to_string())?;
+                    let (content, kind) = match &message {
+                        Message::Text(text) => (text.to_string(), "text"),
+                        Message::Binary(bytes) => {
+                            (format!("[binary: {} bytes]", bytes.len()), "binary")
                         }
+                        Message::Ping(_) => ("[ping]".into(), "ping"),
+                        Message::Pong(_) => ("[pong]".into(), "pong"),
+                        Message::Close(_) => ("[closed]".into(), "close"),
                         _ => continue,
                     };
-
-                    let ws_msg = WsMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        direction: "received".to_string(),
+                    record_message(
+                        app.as_ref(),
+                        &manager,
+                        &id,
+                        identity,
+                        "received",
                         content,
-                        message_type: message_type.to_string(),
-                        timestamp: chrono::Utc::now().timestamp_millis() as u64,
-                    };
-
-                    let event = format!("ws-{}-message", id_clone);
-                    let _ = app_clone.emit(&event, &ws_msg);
-
-                    let mut connections = manager_clone.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(conn) = connections.get_mut(&id_clone) {
-                        if msg.is_close() {
-                            conn.state.status = "disconnected".to_string();
-                            let state_event = format!("ws-{}-state", id_clone);
-                            let _ = app_clone.emit(&state_event, &conn.state.clone());
-                        }
-                        conn.state.messages.push(ws_msg);
-                        trim_messages(&mut conn.state.messages);
+                        kind,
+                    );
+                    if message.is_close() {
+                        break;
                     }
                 }
-                Err(e) => {
-                    let mut connections = manager_clone.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(conn) = connections.get_mut(&id_clone) {
-                        conn.state.status = "error".to_string();
-                        conn.state.error = Some(e.to_string());
-                        let state_event = format!("ws-{}-state", id_clone);
-                        let _ = app_clone.emit(&state_event, &conn.state.clone());
-                    }
-                    log::error!("WebSocket read error: {}", e);
-                    break;
+                Ok::<_, String>(())
+            };
+            let result = tokio::select! {
+                result = outgoing => result,
+                result = incoming => result,
+            };
+            drop(write);
+            drop(read);
+            finish_connection(&manager, &id, identity, |mut state| {
+                state.status = if result.is_err() {
+                    "error"
+                } else {
+                    "disconnected"
                 }
-            }
-        }
-
-        // Clean up on disconnect, notifying the UI when the stream ended
-        // without a Close frame (e.g. server TCP reset after idle)
-        let mut connections = manager_clone.lock().unwrap_or_else(|e| e.into_inner());
-        let mut notify_disconnected = false;
-        if let Some(conn) = connections.get_mut(&id_clone) {
-            if !closed_cleanly && conn.state.status == "connected" {
-                conn.state.status = "disconnected".to_string();
-                notify_disconnected = true;
-            }
-        }
-        let state = connections.remove(&id_clone).map(|conn| conn.state);
-        if notify_disconnected {
-            if let Some(state) = state {
-                let state_event = format!("ws-{}-state", id_clone);
-                let _ = app_clone.emit(&state_event, state);
-            }
+                .into();
+                state.error = result.err();
+                emit_state(app.as_ref(), &state);
+            });
         }
     });
-
-    Ok(())
+    connections.insert(
+        id,
+        SessionConnection {
+            state,
+            outbound,
+            task,
+            identity,
+        },
+    );
+    Ok(result)
 }
 
-fn trim_messages(messages: &mut Vec<WsMessage>) {
-    const MAX_MESSAGES: usize = 500;
-    if messages.len() > MAX_MESSAGES {
-        messages.drain(..messages.len() - MAX_MESSAGES);
+fn emit_state(app: Option<&AppHandle>, state: &WsConnectionState) {
+    if let Some(app) = app {
+        let _ = app.emit(&format!("ws-{}-state", state.id), state);
     }
 }
 
-pub fn send_websocket_message(
+fn record_message(
+    app: Option<&AppHandle>,
+    manager: &WsManager,
+    id: &str,
+    identity: uuid::Uuid,
+    direction: &str,
+    content: String,
+    kind: &str,
+) {
+    with_current(manager, id, identity, |state| {
+        let message = WsMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            direction: direction.into(),
+            content,
+            message_type: kind.into(),
+            timestamp: chrono::Utc::now().timestamp_millis() as u64,
+        };
+        if let Some(app) = app {
+            let _ = app.emit(&format!("ws-{id}-message"), &message);
+        }
+        state.messages.push(message);
+        const MAX_MESSAGES: usize = 500;
+        if state.messages.len() > MAX_MESSAGES {
+            state.messages.drain(..state.messages.len() - MAX_MESSAGES);
+        }
+    });
+}
+
+pub(crate) fn send_websocket_message(
     manager: &WsManager,
     id: &str,
     message: String,
 ) -> Result<(), WsError> {
     let connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-    let conn = connections
+    let connection = connections
         .get(id)
-        .ok_or_else(|| WsError::NotFound(id.to_string()))?;
-    conn.tx.try_send(message).map_err(|error| match error {
-        tokio::sync::mpsc::error::TrySendError::Full(_) => WsError::Ws(
-            "Outbound message buffer is full; the peer is not consuming messages".to_string(),
-        ),
-        tokio::sync::mpsc::error::TrySendError::Closed(_) => {
-            WsError::Ws("Connection is closed".to_string())
-        }
-    })
-}
-
-pub fn disconnect_websocket(manager: &WsManager, id: &str) -> Result<(), WsError> {
-    let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(conn) = connections.remove(id) {
-        // Dropping the tx will close the send task
-        drop(conn.tx);
+        .ok_or_else(|| WsError::NotFound(id.into()))?;
+    if connection.state.status != "connected" {
+        return Err(WsError::Ws("Connection is not ready".into()));
     }
-    Ok(())
+    connection
+        .outbound
+        .try_send(message)
+        .map_err(|error| match error {
+            tokio::sync::mpsc::error::TrySendError::Full(_) => WsError::Ws(
+                "Outbound message buffer is full; the peer is not consuming messages".into(),
+            ),
+            tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                WsError::Ws("Connection is closed".into())
+            }
+        })
 }
 
-pub fn get_websocket_state(manager: &WsManager, id: &str) -> Result<WsConnectionState, WsError> {
+pub(crate) fn get_websocket_state(
+    manager: &WsManager,
+    id: &str,
+) -> Result<WsConnectionState, WsError> {
     let connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-    let conn = connections
+    connections
         .get(id)
-        .ok_or_else(|| WsError::NotFound(id.to_string()))?;
-    Ok(conn.state.clone())
+        .map(|connection| connection.state.clone())
+        .ok_or_else(|| WsError::NotFound(id.into()))
 }

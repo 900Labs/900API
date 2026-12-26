@@ -38,6 +38,9 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+
       - name: Cache Rust build
         uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
 

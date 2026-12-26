@@ -1,7 +1,24 @@
+import { get } from 'svelte/store'
+import { privacyResetGeneration } from './privacy'
 import { invoke } from './tauri'
 
+type SessionServiceStart = 'ws_connect' | 'sse_connect' | 'mock_start'
 type DisconnectCommand = 'ws_disconnect' | 'sse_disconnect'
 type InvokeFunction = (command: string, args?: Record<string, unknown>) => Promise<unknown>
+
+export function createSessionServiceStart(
+  invokeFunction: InvokeFunction = invoke,
+  currentReset = () => get(privacyResetGeneration),
+) {
+  const startedIn = currentReset()
+
+  return async (command: SessionServiceStart, args: Record<string, unknown>): Promise<void> => {
+    if (startedIn !== currentReset()) throw new Error('Session was reset')
+    const serviceGeneration = await invokeFunction('get_session_service_generation')
+    if (startedIn !== currentReset()) throw new Error('Session was reset')
+    await invokeFunction(command, { ...args, serviceGeneration })
+  }
+}
 
 export type ConnectionEstablishment = {
   active: boolean

@@ -28,8 +28,11 @@
   async function loadEnvironments() {
     try {
       environments = await invoke<Environment[]>('list_environments')
-      if (environments.length > 0 && !selectedId) {
-        selectEnvironment(environments[0].id)
+      const activeId = $activeEnvironmentStore?.id
+      if (activeId && environments.some((env) => env.id === activeId)) {
+        openEnvironment(activeId)
+      } else if (environments.length > 0) {
+        openEnvironment(environments[0].id)
       }
     } catch {
       // Backend not available
@@ -38,7 +41,7 @@
     }
   }
 
-  function selectEnvironment(id: string) {
+  function openEnvironment(id: string) {
     selectedId = id
     const env = environments.find((e) => e.id === id)
     if (env) {
@@ -47,12 +50,12 @@
       } catch {
         variables = []
       }
-      activeEnvironmentStore.set({
-        id: env.id,
-        name: env.name,
-        variables,
-      })
     }
+  }
+
+  function selectEnvironment(id: string) {
+    openEnvironment(id)
+    window.dispatchEvent(new CustomEvent('900api:select-environment', { detail: { id } }))
   }
 
   async function createEnvironment() {
@@ -62,7 +65,8 @@
       environments = [...environments, env]
       newEnvName = ''
       showNewEnv = false
-      selectEnvironment(env.id)
+      openEnvironment(env.id)
+      window.dispatchEvent(new CustomEvent('900api:environments-changed', { detail: { createdId: env.id } }))
     } catch (e) {
       console.error('Failed to create environment:', e)
     }
@@ -76,28 +80,27 @@
         selectedId = null
         variables = []
       }
+      window.dispatchEvent(new CustomEvent('900api:environments-changed'))
     } catch (e) {
       console.error('Failed to delete environment:', e)
     }
   }
 
   async function saveVariables() {
-    if (!selectedId) return
+    if (!selectedId || saving) return
+    const id = selectedId
+    const snapshot = JSON.stringify(variables)
     saving = true
     try {
       await invoke('update_environment', {
-        id: selectedId,
-        variables: JSON.stringify(variables),
+        id,
+        variables: snapshot,
       })
       // Update local state
-      const env = environments.find((e) => e.id === selectedId)
+      const env = environments.find((e) => e.id === id)
       if (env) {
-        env.variables = JSON.stringify(variables)
-        activeEnvironmentStore.set({
-          id: env.id,
-          name: env.name,
-          variables,
-        })
+        env.variables = snapshot
+        window.dispatchEvent(new CustomEvent('900api:environments-changed'))
       }
     } catch (e) {
       console.error('Failed to save environment:', e)

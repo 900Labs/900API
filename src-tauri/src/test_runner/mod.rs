@@ -2,6 +2,7 @@ use crate::http;
 use crate::models::{AuthConfig, HttpMethod, KeyValue, RequestConfig, ResponseData};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::watch;
 
 #[allow(dead_code)]
 #[derive(Debug, Error)]
@@ -119,20 +120,55 @@ impl TestRequest {
             other => return Err(format!("Unsupported request body type: {other}")),
         };
 
+        let mut resolver = crate::http::variables::Resolver::new(env_vars);
         Ok(RequestConfig {
             method,
-            url: crate::http::variables::resolve_variables(&self.url, env_vars),
-            headers: crate::http::variables::resolve_key_values(&self.headers, env_vars),
-            params: crate::http::variables::resolve_key_values(&self.params, env_vars),
+            url: resolver.resolve(&self.url)?,
+            headers: resolver.key_values(&self.headers)?,
+            params: resolver.key_values(&self.params)?,
             body_type,
-            body: crate::http::variables::resolve_variables(&self.body, env_vars),
-            auth: crate::http::variables::resolve_auth_config(&self.auth, env_vars),
+            body: resolver.resolve(&self.body)?,
+            auth: resolver.auth(&self.auth)?,
             settings: Default::default(),
         })
     }
 }
 
-pub async fn run_test_suite(
+pub(crate) struct TestRuns(watch::Sender<()>);
+
+impl Default for TestRuns {
+    fn default() -> Self {
+        Self(watch::channel(()).0)
+    }
+}
+
+impl TestRuns {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+        self.0.subscribe()
+    }
+
+    pub(crate) fn cancel_all(&self) {
+        self.0.send_replace(());
+    }
+}
+
+pub(crate) async fn run_test_suite(
+    suite: &TestSuite,
+    env_vars: &[crate::models::EnvironmentVariable],
+    cancellation: &mut watch::Receiver<()>,
+) -> Result<TestSuiteResult, String> {
+    let result = tokio::select! {
+        biased;
+        _ = cancellation.changed() => return Err("Test run canceled".into()),
+        result = execute_test_suite(suite, env_vars) => result,
+    };
+    if cancellation.has_changed().unwrap_or(true) {
+        return Err("Test run canceled".into());
+    }
+    Ok(result)
+}
+
+async fn execute_test_suite(
     suite: &TestSuite,
     env_vars: &[crate::models::EnvironmentVariable],
 ) -> TestSuiteResult {
@@ -222,15 +258,16 @@ pub async fn run_test_suite(
     }
 }
 
-pub async fn run_test_suites(
+pub(crate) async fn run_test_suites(
     suites: Vec<TestSuite>,
     env_vars: &[crate::models::EnvironmentVariable],
-) -> TestRunResult {
+    cancellation: &mut watch::Receiver<()>,
+) -> Result<TestRunResult, String> {
     let start = std::time::Instant::now();
     let mut results = Vec::with_capacity(suites.len());
 
     for suite in &suites {
-        let result = run_test_suite(suite, env_vars).await;
+        let result = run_test_suite(suite, env_vars, cancellation).await?;
         results.push(result);
     }
 
@@ -239,13 +276,13 @@ pub async fn run_test_suites(
     let passed = results.iter().filter(|r| r.passed).count();
     let failed = total - passed;
 
-    TestRunResult {
+    Ok(TestRunResult {
         total,
         passed,
         failed,
         duration_ms,
         results,
-    }
+    })
 }
 
 fn evaluate_assertion(assertion: &Assertion, response: &ResponseData) -> AssertionResult {
@@ -344,7 +381,7 @@ fn check_assertion(assertion: &Assertion, actual: &str) -> Result<bool, String> 
                 format!(
                     "Cannot compare: '{}' is not a number",
                     if actual.len() > 50 {
-                        format!("{}...", &actual[..50])
+                        format!("{}...", actual.chars().take(50).collect::<String>())
                     } else {
                         actual.to_string()
                     }
@@ -363,7 +400,7 @@ fn check_assertion(assertion: &Assertion, actual: &str) -> Result<bool, String> 
                 format!(
                     "Cannot compare: '{}' is not a number",
                     if actual.len() > 50 {
-                        format!("{}...", &actual[..50])
+                        format!("{}...", actual.chars().take(50).collect::<String>())
                     } else {
                         actual.to_string()
                     }
@@ -399,6 +436,24 @@ fn format_operator(operator: &AssertionOperator) -> &'static str {
 mod tests {
     use super::*;
     use crate::models::{AuthConfig, AuthType, EnvironmentVariable};
+
+    #[test]
+    fn numeric_error_preview_handles_utf8_boundaries() {
+        let assertion = Assertion {
+            id: "utf8".into(),
+            assertion_type: AssertionType::Status,
+            target: "".into(),
+            operator: AssertionOperator::GreaterThan,
+            expected: "2".into(),
+        };
+        let error = check_assertion(&assertion, &format!("{}é", "x".repeat(49))).unwrap_err();
+        assert!(error.contains('é'));
+        let assertion = Assertion {
+            operator: AssertionOperator::LessThan,
+            ..assertion
+        };
+        assert!(check_assertion(&assertion, &format!("{}é", "x".repeat(49))).is_err());
+    }
 
     #[test]
     fn test_extract_json_path_simple() {

@@ -2,7 +2,7 @@
 
 This roadmap describes product direction, not a delivery promise. New work must preserve local-first operation, low-bandwidth usability, and support for older hardware.
 
-## Available in 0.2.1
+## Available in 0.3.0
 
 - REST workbench with tabs, collections, nested folders, environments, history, request settings, scripts, response search, and saved examples
 - JSON, raw text, text-only multipart fields, and URL-encoded request bodies
@@ -17,12 +17,22 @@ This roadmap describes product direction, not a delivery promise. New work must 
 - Plugin manifest metadata and local workspace planning records
 - Canonical, version-checked release packages for macOS arm64 and Intel, Linux, and Windows before checksum publication
 
+## Changes in 0.4.0
+
+- REST cancellation, delayed responses isolated by tab, draft recovery, and a localized welcome screen
+- Postman collection variables, inherited authentication, and import warnings
+- Private workspace backups with restore as copies
+- On-demand collection reads and request summaries for command search
+- Shared-computer mode and confirmed session cleanup
+- Session-only multipart file attachments and binary file bodies in desktop REST requests
+- Windows x64 offline installer configuration, pending a disconnected installation test
+
 ## Near-Term Work
 
 - Signed and notarized release artifacts when project signing infrastructure is available
 - Platform install and upgrade smoke tests in CI
 - More frontend component and desktop IPC integration tests
-- Better import diagnostics for partially compatible Postman and OpenAPI documents
+- Better import diagnostics for partially compatible OpenAPI documents
 - Data-driven CLI runs and request chaining
 - Response size limits and streaming views for very large payloads
 - Full gRPC descriptors, server reflection, and streaming methods

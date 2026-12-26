@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from 'svelte'
+  import { t } from '../../lib/i18n'
   import { Clock, FolderTree, PanelLeftClose, PanelLeftOpen, Plus, SlidersHorizontal } from '@lucide/svelte'
   import CollectionTree from '../collections/CollectionTree.svelte'
   import RequestBuilder from '../requests/RequestBuilder.svelte'
@@ -10,6 +12,29 @@
 
   let railTab = $state<RailTab>('collections')
   let railOpen = $state(true)
+  let emptyCollections = $state(false)
+
+  async function collectionAction(action: 'import-collection' | 'new-collection') {
+    railOpen = true
+    railTab = 'collections'
+    await tick()
+    dispatch(action)
+  }
+
+  function importCollection() {
+    void collectionAction('import-collection')
+  }
+
+  $effect(() => {
+    const importHandler = () => { void collectionAction('import-collection') }
+    const newHandler = () => { void collectionAction('new-collection') }
+    window.addEventListener('900api:workspace-import-collection', importHandler)
+    window.addEventListener('900api:workspace-new-collection', newHandler)
+    return () => {
+      window.removeEventListener('900api:workspace-import-collection', importHandler)
+      window.removeEventListener('900api:workspace-new-collection', newHandler)
+    }
+  })
 
   function dispatch(name: string) {
     window.dispatchEvent(new CustomEvent(`900api:${name}`))
@@ -30,7 +55,7 @@
         <span>New</span>
       </button>
       <button class="flex items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-sm text-text-muted hover:bg-surface-hover hover:text-text" onclick={() => dispatch('try-local-request')}>
-        Try a local request
+        {$t('welcome.offline')}
       </button>
     </div>
 
@@ -66,18 +91,17 @@
       </div>
 
       <div class="min-h-0 flex-1">
-        {#if railTab === 'collections'}
-          <CollectionTree embedded />
-        {:else if railTab === 'history'}
+        <div class={railTab === 'collections' ? 'h-full' : 'hidden'}><CollectionTree embedded onCollectionState={(empty) => (emptyCollections = empty)} /></div>
+        {#if railTab === 'history'}
           <HistoryPanel />
-        {:else}
+        {:else if railTab === 'variables'}
           <EnvironmentPanel />
         {/if}
       </div>
     </aside>
 
     <section class="min-w-0 flex-1">
-      <RequestBuilder embedded />
+      <RequestBuilder embedded {emptyCollections} onImport={importCollection} />
     </section>
   </div>
 </div>

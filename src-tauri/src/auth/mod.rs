@@ -1,7 +1,7 @@
 use crate::models::{AuthConfig, AuthType};
 use base64::{engine::general_purpose, Engine as _};
 use hmac::{Hmac, Mac};
-use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -50,13 +50,23 @@ pub fn apply_auth(
                     "API key auth is enabled but the key or key name is empty".to_string(),
                 ));
             }
-            if auth.api_key_in == "query" {
-                Ok(request.query(&[(auth.api_key_name.as_str(), auth.api_key.as_str())]))
-            } else {
-                HeaderValue::from_str(&auth.api_key).map_err(|error| {
-                    AuthError::Configuration(format!("Invalid API key header value: {error}"))
-                })?;
-                Ok(request.header(&auth.api_key_name, &auth.api_key))
+            match auth.api_key_in.as_str() {
+                "query" => {
+                    Ok(request.query(&[(auth.api_key_name.as_str(), auth.api_key.as_str())]))
+                }
+                "header" => {
+                    let name =
+                        HeaderName::from_bytes(auth.api_key_name.as_bytes()).map_err(|_| {
+                            AuthError::Configuration("Invalid API key header name".to_string())
+                        })?;
+                    let value = HeaderValue::from_str(&auth.api_key).map_err(|_| {
+                        AuthError::Configuration("Invalid API key header value".to_string())
+                    })?;
+                    Ok(request.header(name, value))
+                }
+                _ => Err(AuthError::Configuration(
+                    "Invalid API key location; choose header or query".to_string(),
+                )),
             }
         }
         AuthType::OAuth2 => {
@@ -487,6 +497,33 @@ fn percent_encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_key_location_and_header_name_are_validated() {
+        let client = reqwest::Client::new();
+        let parse = |location: &str| -> AuthConfig {
+            serde_json::from_str(&format!(
+                r#"{{"auth_type":"api_key","api_key":"secret","api_key_name":"X-Key"{location}}}"#
+            ))
+            .unwrap()
+        };
+        let apply = |auth: &AuthConfig| {
+            apply_auth(
+                client.get("https://example.test"),
+                auth,
+                "https://example.test",
+                "GET",
+                b"",
+            )
+        };
+        assert!(apply(&parse("")).is_ok());
+        assert!(apply(&parse(r#", "api_key_in":"query""#)).is_ok());
+        assert!(apply(&parse(r#", "api_key_in":"""#)).is_err());
+        assert!(apply(&parse(r#", "api_key_in":"cookie""#)).is_err());
+        let mut bad_name = parse("");
+        bad_name.api_key_name = "bad name".into();
+        assert!(apply(&bad_name).is_err());
+    }
 
     #[test]
     fn test_percent_encode_basic() {

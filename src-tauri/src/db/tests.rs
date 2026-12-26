@@ -229,6 +229,32 @@ fn test_request_settings_persist() {
 }
 
 #[test]
+fn test_update_missing_request_is_not_found() {
+    let db = temp_db("missing_request");
+    let error = db
+        .update_request_with_settings(
+            "deleted-request",
+            "Unsaved edits",
+            "POST",
+            "https://example.com",
+            "[]",
+            "[]",
+            "none",
+            "",
+            "none",
+            "{}",
+            "",
+            "",
+            "{}",
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::db::DbError::NotFound(ref item) if item == "Request deleted-request"
+    ));
+}
+
+#[test]
 fn test_update_request() {
     let db = temp_db("update_req");
     let col = db.create_collection("Test", None).unwrap();
@@ -547,4 +573,309 @@ fn test_portable_reimport_cannot_create_parent_cycle() {
 
     db.delete_collection(&root.id).unwrap();
     assert!(db.list_collections().unwrap().is_empty());
+}
+
+#[test]
+fn postman_environment_and_requests_are_atomic_and_auth_is_persisted() {
+    let db = temp_db("postman-atomic");
+    let request = crate::import::ImportedRequest {
+        name: "request".into(),
+        method: "GET".into(),
+        url: "{{host}}".into(),
+        headers: "[]".into(),
+        params: "[]".into(),
+        body_type: "none".into(),
+        body: "".into(),
+        auth_type: "bearer".into(),
+        auth_config: r#"{"auth_type":"bearer","token":"{{token}}"}"#.into(),
+    };
+    db.conn.execute_batch("CREATE TRIGGER reject_environment BEFORE INSERT ON environments BEGIN SELECT RAISE(FAIL, 'reject'); END;").unwrap();
+    assert!(db
+        .import_requests_with_environment(
+            "import",
+            None,
+            std::slice::from_ref(&request),
+            Some("[]")
+        )
+        .is_err());
+    assert!(db.list_collections().unwrap().is_empty());
+    db.conn
+        .execute_batch("DROP TRIGGER reject_environment;")
+        .unwrap();
+    let existing = db.create_environment("import (Postman)").unwrap();
+    let (collection, environment) = db
+        .import_requests_with_environment(
+            "import",
+            None,
+            &[request],
+            Some(r#"[{"key":"host","value":"example","enabled":true}]"#),
+        )
+        .unwrap();
+    let env = environment.unwrap();
+    assert_ne!(env.id, existing.id);
+    assert_eq!(env.name, "import (Postman 2)");
+    let stored = db.list_requests(&collection.id).unwrap();
+    assert_eq!(stored[0].auth_type, "bearer");
+    assert!(stored[0].auth_config.contains("{{token}}"));
+    assert_eq!(db.list_environments().unwrap().len(), 2);
+}
+
+#[test]
+fn test_request_summary_and_saved_request_reads() {
+    let db = temp_db("summary_reads");
+    let a = db.create_collection("A", None).unwrap();
+    let b = db.create_collection("B", None).unwrap();
+    let first = db
+        .create_request(
+            &a.id,
+            "First",
+            "POST",
+            "https://example.test/a",
+            "secret-header",
+            "params",
+            "json",
+            "secret-body",
+            "bearer",
+            "secret-auth",
+            "pre",
+            "test",
+        )
+        .unwrap();
+    let second = db
+        .create_request(
+            &b.id,
+            "Second",
+            "GET",
+            "https://example.test/b",
+            "[]",
+            "[]",
+            "none",
+            "",
+            "none",
+            "{}",
+            "",
+            "",
+        )
+        .unwrap();
+    let summaries = db.list_request_summaries().unwrap();
+    assert_eq!(summaries.len(), 2);
+    let summary = summaries.iter().find(|r| r.id == first.id).unwrap();
+    assert_eq!(
+        (
+            &summary.collection_id,
+            &summary.name,
+            &summary.method,
+            &summary.url
+        ),
+        (&a.id, &first.name, &first.method, &first.url)
+    );
+    let json = serde_json::to_value(summary).unwrap();
+    assert_eq!(json.as_object().unwrap().len(), 5);
+    assert!(json.get("body").is_none());
+    assert!(json.get("auth_config").is_none());
+    let loaded = db.get_saved_request(&first.id).unwrap();
+    assert_eq!(
+        serde_json::to_value(&loaded).unwrap(),
+        serde_json::to_value(&first).unwrap()
+    );
+    db.update_request_with_settings(
+        &first.id,
+        "Changed",
+        "PUT",
+        "https://example.test/new",
+        "new-header",
+        "[]",
+        "text",
+        "new-body",
+        "basic",
+        "new-auth",
+        "",
+        "",
+        "{}",
+    )
+    .unwrap();
+    assert_eq!(db.get_saved_request(&first.id).unwrap().body, "new-body");
+    assert_eq!(
+        db.list_request_summaries()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == first.id)
+            .unwrap()
+            .name,
+        "Changed"
+    );
+    db.delete_request(&first.id).unwrap();
+    assert!(matches!(
+        db.get_saved_request(&first.id),
+        Err(crate::db::DbError::NotFound(_))
+    ));
+    let remaining = db.list_request_summaries().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, second.id);
+}
+
+#[test]
+fn history_credential_removal_scrubs_database_and_wal() {
+    let path = std::env::temp_dir().join(format!("900api-history-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let database = path.join("history.db");
+    let wal = path.join("history.db-wal");
+    let db = Database::open(&database).unwrap();
+    let marker = "HISTORY_TEST_SYNTHETIC_2a62944a";
+    let contains_marker = |path| {
+        std::fs::read(path)
+            .unwrap_or_default()
+            .windows(marker.len())
+            .any(|bytes| bytes == marker.as_bytes())
+    };
+    db.add_history_with_snapshot("GET", marker, 200, 1, 0, marker)
+        .unwrap();
+
+    // Put the history record in the main database and also leave an old copy in the WAL.
+    db.conn
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+    assert!(contains_marker(&database));
+    assert!(contains_marker(&wal));
+
+    db.clear_history().unwrap();
+    assert!(db.list_history(10).unwrap().is_empty());
+    assert!(!contains_marker(&database));
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn history_credential_removal_reports_busy_wal_after_committing_deletion() {
+    let path = std::env::temp_dir().join(format!("900api-history-busy-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let database = path.join("history.db");
+    let db = Database::open(&database).unwrap();
+    db.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    db.add_history("GET", "synthetic", 200, 1, 0).unwrap();
+    let reader = rusqlite::Connection::open(&database).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    assert_eq!(
+        reader
+            .query_row("SELECT count(*) FROM history", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+
+    let error = db.clear_history().unwrap_err().to_string();
+    assert!(error.contains("History was deleted, but SQLite WAL cleanup is busy"));
+    assert!(db.list_history(10).unwrap().is_empty());
+    reader.execute_batch("ROLLBACK").unwrap();
+    db.clear_history().unwrap();
+    drop(reader);
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn extreme_sort_positions_are_normalized_for_create_move_and_restore() {
+    let source = Database::open(std::path::Path::new(":memory:")).unwrap();
+    let first = source.create_collection("First", None).unwrap();
+    let second = source.create_collection("Second", None).unwrap();
+    let request = source
+        .create_request(
+            &first.id,
+            "First request",
+            "GET",
+            "https://example.com",
+            "[]",
+            "[]",
+            "none",
+            "",
+            "none",
+            "{}",
+            "",
+            "",
+        )
+        .unwrap();
+    let mut backup = serde_json::to_value(source.workspace_backup().unwrap()).unwrap();
+    for row in backup["collections"].as_array_mut().unwrap() {
+        row["sort_order"] = serde_json::json!(i32::MAX);
+    }
+    backup["requests"][0]["sort_order"] = serde_json::json!(i32::MAX);
+    let backup = serde_json::from_value(backup).unwrap();
+    let destination = Database::open(std::path::Path::new(":memory:")).unwrap();
+    destination.restore_workspace_copies(&backup).unwrap();
+    let restored = destination.list_collections().unwrap();
+    assert_eq!(
+        restored.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        vec!["First", "Second"]
+    );
+    let restored_first = &restored[0];
+    destination.create_collection("Third", None).unwrap();
+    destination
+        .create_request(
+            &restored_first.id,
+            "Second request",
+            "GET",
+            "https://example.com",
+            "[]",
+            "[]",
+            "none",
+            "",
+            "none",
+            "{}",
+            "",
+            "",
+        )
+        .unwrap();
+    assert_eq!(
+        destination.list_requests(&restored_first.id).unwrap().len(),
+        2
+    );
+
+    // Existing SQLite databases can contain positions outside the model's i32 range.
+    source
+        .conn
+        .execute(
+            "UPDATE collections SET sort_order = ?1 WHERE id = ?2",
+            rusqlite::params![i64::MAX, first.id],
+        )
+        .unwrap();
+    source.move_collection(&second.id, None).unwrap();
+    source
+        .conn
+        .execute(
+            "UPDATE requests SET sort_order = ?1 WHERE id = ?2",
+            rusqlite::params![i64::MAX, request.id],
+        )
+        .unwrap();
+    source
+        .create_request(
+            &first.id,
+            "After legacy",
+            "GET",
+            "https://example.com",
+            "[]",
+            "[]",
+            "none",
+            "",
+            "none",
+            "{}",
+            "",
+            "",
+        )
+        .unwrap();
+    assert_eq!(source.list_requests(&first.id).unwrap().len(), 2);
+    source
+        .conn
+        .execute(
+            "UPDATE requests SET sort_order = ?1 WHERE id = ?2",
+            rusqlite::params![i64::MAX, request.id],
+        )
+        .unwrap();
+    source.move_request(&request.id, &first.id).unwrap();
+    assert_eq!(
+        source.list_requests(&first.id).unwrap().last().unwrap().id,
+        request.id
+    );
 }

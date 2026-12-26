@@ -32,6 +32,18 @@ cargo audit
 
 High and critical npm findings block release. Rust advisories and unmaintained transitive dependencies must be reviewed against actual reachability and documented before a release decision. An allowlist must be specific and kept in version control.
 
+### 0.4.0 dependency review
+
+The candidate locks `serde_json` at 1.0.157 and replaces the yanked `pin-project-lite` 0.2.17 with 0.2.19. The remaining Rust warnings are listed below. No advisory is suppressed.
+
+| Dependency | Use and follow-up |
+| --- | --- |
+| `chrono` | Direct dependency for timestamps, including request signing. Plan a maintained replacement and retain the signing fixtures. |
+| `proc-macro-error`, `proc-macro-error2` | Unmaintained macro diagnostics. The former comes through Linux GLib macros. The latter is locked through `defmt-macros` and absent from the default desktop dependency trees checked. |
+| `unic-char-property`, `unic-char-range`, `unic-common`, `unic-ucd-ident`, `unic-ucd-version` | Unmaintained Unicode tables reached through Tauri’s `urlpattern` dependency. Review with the Tauri runtime update. |
+| `glib` 0.18.5 | Linux GTK uses this version. No direct use of the [affected iterator](https://rustsec.org/advisories/RUSTSEC-2024-0429.html) was found in 900API. Indirect use remains possible. Retest on Linux when the GTK bindings support the fix. |
+| `tao` 0.35.3 | Linux window setup can fail when an [X11 display is unavailable](https://rustsec.org/advisories/RUSTSEC-2026-0717.html). Upgrading to a fixed version requires a Tauri runtime update. Verify X11 and Wayland startup as part of that update. |
+
 ## Native Build
 
 CI checks the portable code paths. A release also requires a native Tauri bundle smoke test on at least one available platform before tagging. The tag workflow then builds all supported release targets.
@@ -42,12 +54,12 @@ On macOS:
 npm run tauri:build:dmg
 ```
 
-The deterministic DMG helper is provided for local builds. The GitHub release workflow uses Tauri Action for platform packaging.
+The deterministic DMG helper is provided for local builds. The GitHub release workflow uses Tauri Action for standard platform packaging and builds the offline NSIS installer separately on Windows x64.
 
 After all release build jobs finish, the workflow runs:
 
 ```bash
-npm run validate:release-assets -- release-assets v0.2.1
+npm run validate:release-assets -- release-assets <release-tag>
 ```
 
 The validator requires exactly one nonempty canonical file for each package type:
@@ -59,8 +71,42 @@ The validator requires exactly one nonempty canonical file for each package type
 - `900API-<version>-<rpm release>.x86_64.rpm`
 - `900API_<version>_x64_<locale>.msi`
 - `900API_<version>_x64-setup.exe`
+- `900API_<version>_x64-offline-setup.exe`
 
-The package set may also contain nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives. The workflow generates `SHA256SUMS.txt` after assembly. A separate publish job verifies the completed draft and its checksums before making it public. Every stale, duplicate, differently named, or unexpected package fails validation. Installation and upgrade use separate platform smoke tests.
+The package set may also contain nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives. The workflow generates `SHA256SUMS.txt` after assembly. Publication requires a matching Microsoft-signed WebView2 runtime, a successful offline installation of the assembled Windows setup and exact manifest validation before and after draft upload. Every stale, duplicate, differently named, or unexpected package fails validation. Use the [platform smoke tests](PUBLIC_RELEASE.md#install-and-upgrade-smoke-test) to verify installation, offline setup, and upgrades.
+
+## Desktop recovery and migration checks
+
+Use an isolated app profile and synthetic values.
+
+1. Edit two REST tabs. Switch to GraphQL and back, quit fully and reopen. Check both edits, active tab, and environment. Verify no automatic send or response replay.
+2. Close an edited tab. Try Escape, **Keep editing**, then **Discard changes**. Restart and confirm only the discarded tab is gone. Delete a saved request while editing it and verify that saving preserves the changes for a new copy.
+3. Hide the sidebar on History, switch to GraphQL and choose **File → Import collection**. Check for one chooser and a visible Collections pane. Repeat from the command palette with Vars selected. Import a Postman collection with variables, inherited authentication, a request with `noauth`, and a file field that needs local selection. Review warnings, select **Use environment**, and check the request configuration. Delete that environment and verify **No environment** after restart.
+4. Save a workspace backup containing nested folders, a request, a saved example, and an environment. Cancel a restore, then restore twice. Verify distinct copies, intact originals, and unchanged history. Try a malformed file and confirm nothing was added.
+
+## Collection, session and upload checks
+
+Use a disposable profile, local fixtures and synthetic values. Record command counts separately from elapsed time.
+
+1. With 100 collapsed collections, count `list_requests` at startup and after one send with the palette closed. Expect zero in both cases. Expanding one collection should fetch only that group. Open search, select a request from a collapsed folder and verify one summary query followed by a full lookup of the selected record.
+2. Send the local example in regular mode. Cancel enabling shared mode once and check that the draft remains. Enable it, send again and verify no new history, cookie sharing or draft recovery. Confirm test edits survive navigation only. Clear the session during a delayed response and verify history stays empty while saved collections survive.
+3. Send a fixture containing null and non-UTF-8 bytes to a loopback listener as binary and multipart with text fields. Compare bytes, field names, basename and boundary. Verify uploads skip history and a cross-origin redirect receives no file.
+4. Cancel the picker, replace and remove a file, exceed the size limit and switch tabs with a pending picker. Reopen or duplicate a draft and require reattachment. Verify no file paths, names, bytes or live tokens entered persisted request data.
+
+### 0.4.0 regression checks
+
+Use a disposable profile. Use loopback endpoints for every send.
+
+1. In shared mode run two test suites. Hold the first response, clear session and history, wait for the interface to reload, then release the response. The second endpoint must receive nothing. A fresh run must succeed.
+2. With **No environment** selected, open Environments and save the automatically displayed values. Verify that REST still shows **No environment** after restarting. Change the selection during a delayed save and check that the latest choice wins.
+3. Enter a recoverable draft, fill the disposable WebView store to quota and enable shared mode. Check that the native reset runs and a restart cannot restore the draft. Simulate an unavailable store and check the warning and native cleanup.
+4. Delay a replacement file read. Try Send by button, shortcut, Enter and menu. No send should start. Cancel to keep the previous file, then replace it successfully and verify the next send uses the new bytes.
+5. Enter synthetic credentials, including a custom API key. Verify live values remain usable. Inspect draft, test and history copies. Fail a regular autosave, reload and verify that stale content does not return. Restore write access and check a subsequent save.
+6. Start a mock server, WebSocket and SSE connection. Clear the session during active traffic and pending starts. Verify disconnection, immediate port reuse and refusal of old starts.
+7. Cancel a native export, decline Git folder trust and try an existing backup name. Check that existing files are intact. Approve a dedicated test repository and reimport a second export. Restart and confirm a saved path requires approval again.
+8. Check Unicode assertion failures, excessive variable expansion, oversized CLI replies and unfinished SSE events. Check both memory limits and successful multipart replay. Restore extreme sort positions, then create and move records.
+9. Import incomplete Bearer, Basic and API key settings alongside a valid variable reference and a No Auth override. Check the named warnings and ensure they contain no credential values.
+10. Send a multipart file and text field through same-origin 307 and 308 redirects. Compare method, boundary, length and exact bytes at both endpoints. Disable redirects and repeat. Also redirect to another origin. Neither case may reach the second endpoint.
 
 ## Review Standard
 

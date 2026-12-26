@@ -89,6 +89,10 @@ pub enum AuthType {
     Hawk,
 }
 
+fn default_api_key_location() -> String {
+    "header".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AuthConfig {
     #[serde(default)]
@@ -103,7 +107,7 @@ pub struct AuthConfig {
     pub api_key: String,
     #[serde(default)]
     pub api_key_name: String,
-    #[serde(default)]
+    #[serde(default = "default_api_key_location")]
     pub api_key_in: String, // "header" or "query"
     // OAuth 2.0
     #[serde(default)]
@@ -247,6 +251,15 @@ pub struct HistoryEntry {
     pub size_bytes: usize,
     pub request_snapshot: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestSummary {
+    pub id: String,
+    pub collection_id: String,
+    pub name: String,
+    pub method: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

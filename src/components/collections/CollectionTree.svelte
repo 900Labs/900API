@@ -1,7 +1,6 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity'
   import { invoke } from '../../lib/tauri'
-  import { open, save } from '@tauri-apps/plugin-dialog'
   import {
     ChevronDown,
     ChevronRight,
@@ -40,6 +39,12 @@
     settings: string
   }
 
+  type PostmanSummary = {
+    name: string
+    request_count: number
+    environment: { id: string; name: string } | null
+    warnings: string[]
+  }
   type VisibleCollection = Collection & { depth: number }
   type DragItem =
     | { type: 'collection'; id: string }
@@ -50,12 +55,17 @@
     | { type: 'request'; x: number; y: number; collectionId: string; request: SavedRequest }
     | null
 
-  let { embedded = false }: { embedded?: boolean } = $props()
+  let { embedded = false, onCollectionState }: { embedded?: boolean; onCollectionState?: (empty: boolean) => void } = $props()
 
   let collections = $state<Collection[]>([])
   let requests = $state<Record<string, SavedRequest[]>>({})
   const expanded = new SvelteSet<string>()
   let loading = $state(true)
+  let requestLoading = $state<Record<string, boolean>>({})
+  let requestErrors = $state<Record<string, string>>({})
+  const requestVersions = new Map<string, number>()
+  let refreshRunning: Promise<void> | null = null
+  let refreshAgain = false
   let newCollectionName = $state('')
   let newCollectionParentId = $state<string | null>(null)
   let showNewCollection = $state(false)
@@ -64,6 +74,7 @@
   let renameTarget = $state<ContextMenu>(null)
   let renameValue = $state('')
   let error = $state<string | null>(null)
+  let importSummary = $state<PostmanSummary | null>(null)
 
   const methodColors: Record<string, string> = {
     GET: 'text-success',
@@ -75,44 +86,56 @@
     OPTIONS: 'text-text-muted',
   }
 
-  function childrenOf(parentId: string | null): Collection[] {
-    return collections
-      .filter((collection) => (collection.parent_id ?? null) === parentId)
-      .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name))
-  }
+  let childrenByParent = $derived.by(() => {
+    const result = new Map<string | null, Collection[]>()
+    for (const collection of collections) {
+      const parent = collection.parent_id ?? null
+      const children = result.get(parent) ?? []
+      children.push(collection)
+      result.set(parent, children)
+    }
+    for (const children of result.values()) children.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name))
+    return result
+  })
 
   function flattenCollections(parentId: string | null = null, depth = 0): VisibleCollection[] {
     const visible: VisibleCollection[] = []
-    for (const collection of childrenOf(parentId)) {
+    for (const collection of childrenByParent.get(parentId) ?? []) {
       visible.push({ ...collection, depth })
-      if (expanded.has(collection.id)) {
-        visible.push(...flattenCollections(collection.id, depth + 1))
-      }
+      if (expanded.has(collection.id)) visible.push(...flattenCollections(collection.id, depth + 1))
     }
     return visible
   }
 
   let visibleCollections = $derived(flattenCollections())
+  function hasChildren(id: string): boolean { return (childrenByParent.get(id)?.length ?? 0) > 0 }
 
-  function hasChildren(collectionId: string): boolean {
-    return collections.some((collection) => collection.parent_id === collectionId)
-  }
-
-  async function loadCollections() {
-    loading = true
-    error = null
-    try {
-      collections = await invoke<Collection[]>('list_collections')
-      const nextRequests: Record<string, SavedRequest[]> = {}
-      for (const col of collections) {
-        nextRequests[col.id] = await invoke<SavedRequest[]>('list_requests', { collectionId: col.id })
-      }
-      requests = nextRequests
-    } catch (e) {
-      error = String(e)
-    } finally {
-      loading = false
-    }
+  function loadCollections(): Promise<void> {
+    if (refreshRunning) { refreshAgain = true; return refreshRunning }
+    refreshRunning = (async () => {
+      do {
+        refreshAgain = false
+        try {
+          const loaded = await invoke<Collection[]>('list_collections')
+          if (refreshAgain) continue
+          collections = loaded
+          onCollectionState?.(loaded.length === 0)
+          const ids = new Set(loaded.map((col) => col.id))
+          for (const id of requestVersions.keys()) {
+            if (ids.has(id)) continue
+            requestVersions.delete(id)
+            expanded.delete(id)
+            delete requestLoading[id]
+            delete requestErrors[id]
+            delete requests[id]
+          }
+          await Promise.all([...expanded].filter((id) => ids.has(id)).map((id) => loadRequests(id)))
+          error = null
+        } catch (e) { error = String(e); onCollectionState?.(false) }
+        finally { loading = false }
+      } while (refreshAgain)
+    })().finally(() => { refreshRunning = null })
+    return refreshRunning
   }
 
   function startNewCollection(parentId: string | null = null) {
@@ -121,7 +144,7 @@
     showNewCollection = true
     contextMenu = null
     if (parentId) {
-      expanded.add(parentId)
+      if (!expanded.has(parentId)) toggleExpand(parentId)
     }
   }
 
@@ -134,7 +157,6 @@
       })
       newCollectionName = ''
       showNewCollection = false
-      await loadCollections()
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
       error = String(e)
@@ -157,7 +179,6 @@
   async function deleteRequest(collectionId: string, requestId: string) {
     try {
       await invoke('delete_request', { id: requestId })
-      await loadRequests(collectionId)
       contextMenu = null
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
@@ -166,19 +187,31 @@
   }
 
   async function loadRequests(collectionId: string) {
+    const version = (requestVersions.get(collectionId) ?? 0) + 1
+    requestVersions.set(collectionId, version)
+    requestLoading[collectionId] = true
+    delete requestErrors[collectionId]
     try {
-      requests[collectionId] = await invoke<SavedRequest[]>('list_requests', { collectionId })
-      requests = requests
+      const result = await invoke<SavedRequest[]>('list_requests', { collectionId })
+      if (requestVersions.get(collectionId) === version) requests[collectionId] = result
     } catch (e) {
-      error = String(e)
+      if (requestVersions.get(collectionId) === version) requestErrors[collectionId] = String(e)
+    } finally {
+      if (requestVersions.get(collectionId) === version) requestLoading[collectionId] = false
     }
   }
 
   function toggleExpand(id: string) {
     if (expanded.has(id)) {
       expanded.delete(id)
+      // Release full request bodies and ignore any result that arrives after collapse.
+      requestVersions.set(id, (requestVersions.get(id) ?? 0) + 1)
+      delete requests[id]
+      delete requestLoading[id]
+      delete requestErrors[id]
     } else {
       expanded.add(id)
+      void loadRequests(id)
     }
   }
 
@@ -223,7 +256,6 @@
         preRequestScript: req.pre_request_script,
         testScript: req.test_script,
       })
-      await loadRequests(collectionId)
       contextMenu = null
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
@@ -308,7 +340,6 @@
       }
       renameTarget = null
       renameValue = ''
-      await loadCollections()
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
       error = String(e)
@@ -317,13 +348,8 @@
 
   async function exportCollection(col: Collection) {
     try {
-      const path = await save({
-        defaultPath: `${col.name.replace(/\s+/g, '_')}.json`,
-        filters: [{ name: 'JSON', extensions: ['json'] }],
-      })
-      if (path) {
-        await invoke('export_collection', { collectionId: col.id, path })
-      }
+      error = null
+      await invoke('export_collection', { collectionId: col.id })
       contextMenu = null
     } catch (e) {
       error = String(e)
@@ -332,13 +358,8 @@
 
   async function exportOpenApi(col: Collection) {
     try {
-      const path = await save({
-        defaultPath: `${col.name.replace(/\s+/g, '_')}.openapi.json`,
-        filters: [{ name: 'OpenAPI JSON', extensions: ['json'] }],
-      })
-      if (path) {
-        await invoke('export_openapi', { collectionId: col.id, path })
-      }
+      error = null
+      await invoke('export_openapi', { collectionId: col.id })
       contextMenu = null
     } catch (e) {
       error = String(e)
@@ -346,30 +367,14 @@
   }
 
   async function importCollection() {
+    importSummary = null
+    error = null
     try {
-      const path = await open({
-        filters: [{ name: 'API collections', extensions: ['json', 'yaml', 'yml'] }],
-        multiple: false,
-      })
-      if (path && typeof path === 'string') {
-        try {
-          await invoke('import_collection_file', { path })
-        } catch (nativeError) {
-          try {
-            await invoke('import_postman', { path })
-          } catch (postmanError) {
-            try {
-              await invoke('import_openapi', { path })
-            } catch (openApiError) {
-              throw new Error(
-                `Could not import file as 900API JSON, Postman, or OpenAPI. Native: ${nativeError}; Postman: ${postmanError}; OpenAPI: ${openApiError}`
-              )
-            }
-          }
-        }
-        await loadCollections()
-        window.dispatchEvent(new CustomEvent('900api:collections-changed'))
-      }
+      const imported = await invoke<PostmanSummary | null>('import_selected_collection')
+      if (!imported) return
+      importSummary = imported
+      if (imported.environment) window.dispatchEvent(new CustomEvent('900api:environments-changed'))
+      window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
       error = String(e)
     }
@@ -405,7 +410,6 @@
       }
       dragItem = null
       expanded.add(targetId)
-      await loadCollections()
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
       error = String(e)
@@ -419,7 +423,6 @@
     try {
       await invoke('move_collection', { id: dragItem.id, parentId: null })
       dragItem = null
-      await loadCollections()
       window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
       error = String(e)
@@ -486,6 +489,28 @@
   {#if error}
     <div class="border-b border-border bg-error/10 px-3 py-2 text-xs text-error">{error}</div>
   {/if}
+  {#if importSummary}
+    <div role="status" class="max-h-40 shrink-0 overflow-y-auto break-words border-b border-border px-3 py-2 text-xs">
+      <p class="font-medium">Imported {importSummary.request_count} {importSummary.request_count === 1 ? 'request' : 'requests'} into {importSummary.name}.</p>
+      {#if importSummary.environment}
+        <p class="mt-1 text-text-muted">Variables saved in “{importSummary.environment.name}”.</p>
+        <button class="mt-2 text-accent underline" onclick={() => {
+          window.dispatchEvent(new CustomEvent('900api:select-environment', { detail: { id: importSummary?.environment?.id } }))
+        }}>Use environment</button>
+      {/if}
+      <button class="mt-2 text-text-muted underline" class:ml-2={!!importSummary.environment} onclick={() => (importSummary = null)}>Dismiss</button>
+      {#if importSummary.warnings.length}
+        <details class="mt-2">
+          <summary class="cursor-pointer text-warning">Review {importSummary.warnings.length} {importSummary.warnings.length === 1 ? 'warning' : 'warnings'}</summary>
+          <ul class="mt-1 list-disc space-y-1 pl-4">
+            {#each importSummary.warnings as warning}
+              <li>{warning}</li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
+    </div>
+  {/if}
 
   <div
     class="flex-1 overflow-y-auto p-2"
@@ -516,7 +541,7 @@
               {#if expanded.has(col.id)}
                 <ChevronDown class="h-3.5 w-3.5" />
               {:else}
-                <ChevronRight class="h-3.5 w-3.5 {hasChildren(col.id) || (requests[col.id] || []).length > 0 ? '' : 'opacity-30'}" />
+                <ChevronRight class="h-3.5 w-3.5" />
               {/if}
             </button>
             <span class="flex-1 truncate">{col.name}</span>
@@ -561,7 +586,11 @@
                 </button>
               </div>
             {/each}
-            {#if (requests[col.id] || []).length === 0 && !hasChildren(col.id)}
+            {#if requestLoading[col.id]}
+              <p class="py-1 px-8 text-xs text-text-muted">Loading requests...</p>
+            {:else if requestErrors[col.id]}
+              <button class="py-1 px-8 text-xs text-error" onclick={() => loadRequests(col.id)}>Could not load requests: {requestErrors[col.id]} (retry)</button>
+            {:else if (requests[col.id] || []).length === 0 && !hasChildren(col.id)}
               <p class="py-1 pr-2 text-xs text-text-muted" style={`padding-left: ${32 + col.depth * 16}px`}>No requests</p>
             {/if}
           {/if}

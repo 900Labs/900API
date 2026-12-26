@@ -1,98 +1,150 @@
 use crate::models::{AuthConfig, EnvironmentVariable, KeyValue};
 use std::collections::HashMap;
 
-/// Resolves `{{variable_name}}` patterns in a string using the provided environment variables.
-pub fn resolve_variables(input: &str, variables: &[EnvironmentVariable]) -> String {
-    let map: HashMap<&str, &str> = variables
-        .iter()
-        .filter(|v| v.enabled)
-        .map(|v| (v.key.as_str(), v.value.as_str()))
-        .collect();
+const MAX_EXPANDED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EXPANSION_WORK: usize = 160 * 1024 * 1024;
+const LIMIT_ERROR: &str = "Variable expansion exceeds the request byte or work limit";
 
-    resolve_with_map(input, &map)
+pub struct Resolver<'a> {
+    map: HashMap<&'a str, &'a str>,
+    bytes: usize,
+    work: usize,
 }
 
-/// Resolves `{{variable_name}}` patterns using a simple key-value map.
-pub fn resolve_with_map(input: &str, map: &HashMap<&str, &str>) -> String {
-    let mut result = input.to_string();
-    let mut changed = true;
-
-    // Resolve up to 5 levels of nested variables
-    let mut iterations = 0;
-    while changed && iterations < 5 {
-        changed = false;
-        iterations += 1;
-
-        let mut start = 0;
-        while let Some(open) = result[start..].find("{{") {
-            let open_abs = start + open;
-            if let Some(close_rel) = result[open_abs + 2..].find("}}") {
-                let close_abs = open_abs + 2 + close_rel;
-                let var_name = result[open_abs + 2..close_abs].trim();
-
-                if let Some(value) = map.get(var_name) {
-                    result = format!(
-                        "{}{}{}",
-                        &result[..open_abs],
-                        value,
-                        &result[close_abs + 2..]
-                    );
-                    changed = true;
-                    start = open_abs + value.len();
-                } else {
-                    // Variable not found, so skip past this occurrence.
-                    start = close_abs + 2;
-                }
-            } else {
-                break;
-            }
+impl<'a> Resolver<'a> {
+    pub fn new(variables: &'a [EnvironmentVariable]) -> Self {
+        Self {
+            map: variables
+                .iter()
+                .filter(|v| v.enabled)
+                .map(|v| (v.key.as_str(), v.value.as_str()))
+                .collect(),
+            bytes: 0,
+            work: 0,
         }
     }
 
-    result
+    pub fn resolve(&mut self, input: &str) -> Result<String, String> {
+        if input.len() > MAX_EXPANDED_BYTES.saturating_sub(self.bytes) {
+            return Err(LIMIT_ERROR.into());
+        }
+        let mut result = input.to_string();
+        for _ in 0..5 {
+            self.work = self.work.checked_add(result.len()).ok_or(LIMIT_ERROR)?;
+            if self.work > MAX_EXPANSION_WORK {
+                return Err(LIMIT_ERROR.into());
+            }
+            let mut out = String::new();
+            let mut tail = result.as_str();
+            let mut changed = false;
+            while let Some(open) = tail.find("{{") {
+                let Some(close) = tail[open + 2..].find("}}") else {
+                    break;
+                };
+                let end = open + 2 + close + 2;
+                let value = self.map.get(tail[open + 2..end - 2].trim()).copied();
+                let segment = value.unwrap_or(&tail[open..end]);
+                let needed = out
+                    .len()
+                    .checked_add(open)
+                    .and_then(|n| n.checked_add(segment.len()))
+                    .ok_or(LIMIT_ERROR)?;
+                if needed > MAX_EXPANDED_BYTES.saturating_sub(self.bytes) {
+                    return Err(LIMIT_ERROR.into());
+                }
+                out.push_str(&tail[..open]);
+                out.push_str(segment);
+                tail = &tail[end..];
+                changed |= value.is_some();
+            }
+            if tail.len()
+                > MAX_EXPANDED_BYTES
+                    .saturating_sub(self.bytes)
+                    .saturating_sub(out.len())
+            {
+                return Err(LIMIT_ERROR.into());
+            }
+            out.push_str(tail);
+            result = out;
+            if !changed {
+                break;
+            }
+        }
+        self.bytes += result.len();
+        Ok(result)
+    }
+
+    pub fn key_values(&mut self, items: &[KeyValue]) -> Result<Vec<KeyValue>, String> {
+        items
+            .iter()
+            .map(|kv| {
+                Ok(KeyValue {
+                    key: self.resolve(&kv.key)?,
+                    value: self.resolve(&kv.value)?,
+                    enabled: kv.enabled,
+                })
+            })
+            .collect()
+    }
+
+    pub fn auth(&mut self, auth: &AuthConfig) -> Result<AuthConfig, String> {
+        let mut resolved = auth.clone();
+        resolved.username = self.resolve(&auth.username)?;
+        resolved.password = self.resolve(&auth.password)?;
+        resolved.token = self.resolve(&auth.token)?;
+        resolved.api_key = self.resolve(&auth.api_key)?;
+        resolved.api_key_name = self.resolve(&auth.api_key_name)?;
+        resolved.api_key_in = self.resolve(&auth.api_key_in)?;
+        resolved.oauth2_access_token = self.resolve(&auth.oauth2_access_token)?;
+        resolved.oauth2_token_type = self.resolve(&auth.oauth2_token_type)?;
+        resolved.oauth2_refresh_token = self.resolve(&auth.oauth2_refresh_token)?;
+        resolved.oauth1_consumer_key = self.resolve(&auth.oauth1_consumer_key)?;
+        resolved.oauth1_consumer_secret = self.resolve(&auth.oauth1_consumer_secret)?;
+        resolved.oauth1_token = self.resolve(&auth.oauth1_token)?;
+        resolved.oauth1_token_secret = self.resolve(&auth.oauth1_token_secret)?;
+        resolved.aws_access_key_id = self.resolve(&auth.aws_access_key_id)?;
+        resolved.aws_secret_access_key = self.resolve(&auth.aws_secret_access_key)?;
+        resolved.aws_region = self.resolve(&auth.aws_region)?;
+        resolved.aws_service = self.resolve(&auth.aws_service)?;
+        resolved.hawk_id = self.resolve(&auth.hawk_id)?;
+        resolved.hawk_key = self.resolve(&auth.hawk_key)?;
+        resolved.hawk_algorithm = self.resolve(&auth.hawk_algorithm)?;
+        Ok(resolved)
+    }
 }
 
-/// Resolves variables in a list of KeyValue pairs.
-pub fn resolve_key_values(items: &[KeyValue], variables: &[EnvironmentVariable]) -> Vec<KeyValue> {
-    items
-        .iter()
-        .map(|kv| KeyValue {
-            key: resolve_variables(&kv.key, variables),
-            value: resolve_variables(&kv.value, variables),
-            enabled: kv.enabled,
-        })
-        .collect()
+#[cfg(test)]
+fn resolve_variables(input: &str, vars: &[EnvironmentVariable]) -> String {
+    Resolver::new(vars).resolve(input).unwrap()
 }
-
-/// Resolves variables in every string field of an authentication config.
-pub fn resolve_auth_config(auth: &AuthConfig, variables: &[EnvironmentVariable]) -> AuthConfig {
-    let mut resolved = auth.clone();
-    resolved.username = resolve_variables(&auth.username, variables);
-    resolved.password = resolve_variables(&auth.password, variables);
-    resolved.token = resolve_variables(&auth.token, variables);
-    resolved.api_key = resolve_variables(&auth.api_key, variables);
-    resolved.api_key_name = resolve_variables(&auth.api_key_name, variables);
-    resolved.api_key_in = resolve_variables(&auth.api_key_in, variables);
-    resolved.oauth2_access_token = resolve_variables(&auth.oauth2_access_token, variables);
-    resolved.oauth2_token_type = resolve_variables(&auth.oauth2_token_type, variables);
-    resolved.oauth2_refresh_token = resolve_variables(&auth.oauth2_refresh_token, variables);
-    resolved.oauth1_consumer_key = resolve_variables(&auth.oauth1_consumer_key, variables);
-    resolved.oauth1_consumer_secret = resolve_variables(&auth.oauth1_consumer_secret, variables);
-    resolved.oauth1_token = resolve_variables(&auth.oauth1_token, variables);
-    resolved.oauth1_token_secret = resolve_variables(&auth.oauth1_token_secret, variables);
-    resolved.aws_access_key_id = resolve_variables(&auth.aws_access_key_id, variables);
-    resolved.aws_secret_access_key = resolve_variables(&auth.aws_secret_access_key, variables);
-    resolved.aws_region = resolve_variables(&auth.aws_region, variables);
-    resolved.aws_service = resolve_variables(&auth.aws_service, variables);
-    resolved.hawk_id = resolve_variables(&auth.hawk_id, variables);
-    resolved.hawk_key = resolve_variables(&auth.hawk_key, variables);
-    resolved.hawk_algorithm = resolve_variables(&auth.hawk_algorithm, variables);
-    resolved
+#[cfg(test)]
+fn resolve_key_values(items: &[KeyValue], vars: &[EnvironmentVariable]) -> Vec<KeyValue> {
+    Resolver::new(vars).key_values(items).unwrap()
+}
+#[cfg(test)]
+fn resolve_auth_config(auth: &AuthConfig, vars: &[EnvironmentVariable]) -> AuthConfig {
+    Resolver::new(vars).auth(auth).unwrap()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expansion_limits_bytes_and_cumulative_work() {
+        let vars = vec![EnvironmentVariable {
+            key: "x".into(),
+            value: "x".repeat(1024 * 1024),
+            enabled: true,
+        }];
+        let mut resolver = Resolver::new(&vars);
+        assert!(resolver.resolve(&"{{x}}".repeat(33)).is_err());
+        let mut resolver = Resolver::new(&vars);
+        for _ in 0..32 {
+            assert!(resolver.resolve("{{x}}").is_ok());
+        }
+        assert!(resolver.resolve("x").is_err());
+    }
 
     #[test]
     fn test_simple_resolution() {

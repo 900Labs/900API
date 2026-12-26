@@ -6,6 +6,13 @@ import { writable, derived } from 'svelte/store'
 
   const translations: Record<Locale, TranslationDict> = {
     en: {
+      "request.cancelled": "Request canceled.",
+      "welcome.title": "Welcome to 900API",
+      "welcome.offline": "Try offline",
+      "welcome.offlineDetail": "Open an editable local example, then press Send.",
+      "welcome.import": "Import a collection",
+      "welcome.new": "New request",
+      "welcome.sendHint": "Send to try locally.",
       'app.name': '900API',
       'nav.requests': 'REST',
       'nav.graphql': 'GraphQL',
@@ -74,6 +81,13 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'Version',
     },
     es: {
+      "request.cancelled": "Solicitud cancelada.",
+      "welcome.title": "Te damos la bienvenida a 900API",
+      "welcome.offline": "Probar sin conexión",
+      "welcome.offlineDetail": "Abre un ejemplo local editable y pulsa Enviar.",
+      "welcome.import": "Importar una colección",
+      "welcome.new": "Nueva solicitud",
+      "welcome.sendHint": "Pulsa Enviar para probar localmente.",
       'app.name': '900API',
       'nav.requests': 'REST',
       'nav.graphql': 'GraphQL',
@@ -142,6 +156,13 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'Versión',
     },
     fr: {
+      "request.cancelled": "Requête annulée.",
+      "welcome.title": "Bienvenue dans 900API",
+      "welcome.offline": "Essayer hors ligne",
+      "welcome.offlineDetail": "Ouvrez un exemple local modifiable, puis cliquez sur Envoyer.",
+      "welcome.import": "Importer une collection",
+      "welcome.new": "Nouvelle requête",
+      "welcome.sendHint": "Cliquez sur Envoyer pour essayer localement.",
       'app.name': '900API',
       'nav.requests': 'REST',
       'nav.graphql': 'GraphQL',
@@ -210,6 +231,13 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'Version',
     },
     de: {
+      "request.cancelled": "Anfrage abgebrochen.",
+      "welcome.title": "Willkommen bei 900API",
+      "welcome.offline": "Offline ausprobieren",
+      "welcome.offlineDetail": "Öffne ein bearbeitbares lokales Beispiel und klicke auf Senden.",
+      "welcome.import": "Sammlung importieren",
+      "welcome.new": "Neue Anfrage",
+      "welcome.sendHint": "Zum lokalen Ausprobieren auf Senden klicken.",
       'app.name': '900API',
       'nav.requests': 'REST',
       'nav.graphql': 'GraphQL',
@@ -278,6 +306,13 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'Version',
     },
     ja: {
+      "request.cancelled": "リクエストをキャンセルしました。",
+      "welcome.title": "900APIへようこそ",
+      "welcome.offline": "オフラインで試す",
+      "welcome.offlineDetail": "編集可能なローカル例を開き、送信を押します。",
+      "welcome.import": "コレクションをインポート",
+      "welcome.new": "新しいリクエスト",
+      "welcome.sendHint": "送信を押してローカルで試します。",
       'app.name': '900API',
       'nav.requests': 'REST',
       'nav.graphql': 'GraphQL',
@@ -346,6 +381,13 @@ import { writable, derived } from 'svelte/store'
       'settings.version': 'バージョン',
     },
     zh: {
+      "request.cancelled": "请求已取消。",
+      "welcome.title": "欢迎使用 900API",
+      "welcome.offline": "离线试用",
+      "welcome.offlineDetail": "打开可编辑的本地示例，然后点击发送。",
+      "welcome.import": "导入集合",
+      "welcome.new": "新建请求",
+      "welcome.sendHint": "点击发送以在本地试用。",
       'app.name': '900API',
       'nav.requests': 'REST',
       'nav.graphql': 'GraphQL',
@@ -424,21 +466,26 @@ import { writable, derived } from 'svelte/store'
     { value: 'zh', label: '中文', flag: '🇨🇳' },
   ]
 
-  const storedLocale = typeof localStorage !== 'undefined'
-    ? (localStorage.getItem('900api-locale') as Locale) || 'en'
-    : 'en'
+  function readLocale(): Locale {
+    try {
+      const stored = localStorage.getItem('900api-locale')
+      return locales.some((item) => item.value === stored) ? stored as Locale : 'en'
+    } catch {
+      return 'en'
+    }
+  }
 
-  export const locale = writable<Locale>(storedLocale)
+  export const locale = writable<Locale>(readLocale())
 
   locale.subscribe((value) => {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('900api-locale', value)
-    }
+    try { localStorage.setItem('900api-locale', value) } catch { /* language remains available for this session */ }
   })
 
   export const t = derived(locale, ($locale) => {
     return (key: string): string => {
-      const dict = translations[$locale] || translations.en
-      return dict[key] || translations.en[key] || key
+      const dict = Object.hasOwn(translations, $locale) ? translations[$locale] : translations.en
+      if (Object.hasOwn(dict, key)) return dict[key]
+      if (Object.hasOwn(translations.en, key)) return translations.en[key]
+      return key
     }
   })

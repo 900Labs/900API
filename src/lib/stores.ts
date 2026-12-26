@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store'
+import { latestRefresh } from './latest'
 
 export type SavedRequestData = {
   id: string
@@ -17,6 +18,8 @@ export type SavedRequestData = {
   testScript: string
 }
 
+// A later tab or collection selection supersedes pending palette lookups.
+export const requestSelection = latestRefresh()
 export const loadRequestStore = writable<SavedRequestData | null>(null)
 
 export type CollectionData = {

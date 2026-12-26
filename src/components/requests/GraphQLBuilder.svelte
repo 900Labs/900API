@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '../../lib/tauri'
+  import { isPrivateSession } from '../../lib/privacy'
   import { Database, LoaderCircle, Search, Send, Wand2 } from '@lucide/svelte'
   import { activeEnvironmentStore } from '../../lib/stores'
 
@@ -131,6 +132,7 @@
         query,
         variables,
         operationName: operationName || null,
+        privateSession: isPrivateSession(),
         headers,
         auth: buildAuth(),
         environmentVariables: activeEnvVars.length > 0 ? activeEnvVars : undefined,

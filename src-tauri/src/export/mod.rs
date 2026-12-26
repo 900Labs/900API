@@ -1,6 +1,6 @@
 use crate::models::{Collection, KeyValue, ResponseExample, SavedRequest};
 use api900_core::format::{
-    parse_collection, to_pretty_json, CollectionFile, KeyValue as PortableKeyValue, RequestItem,
+    to_pretty_json, CollectionFile, KeyValue as PortableKeyValue, RequestItem,
     ResponseExample as PortableResponseExample, COLLECTION_SCHEMA,
 };
 use serde_json::{Map, Value};
@@ -16,6 +16,8 @@ pub enum ExportError {
     Json(#[from] serde_json::Error),
     #[error("Collection format error: {0}")]
     Format(#[from] api900_core::format::FormatError),
+    #[error("A request has an invalid API key location; choose header or query before export")]
+    InvalidApiKeyLocation,
 }
 
 #[allow(dead_code)]
@@ -33,6 +35,7 @@ pub fn export_collection_with_examples(
     response_examples: &HashMap<String, Vec<ResponseExample>>,
     path: &Path,
 ) -> Result<(), ExportError> {
+    validate_api_key_locations(requests)?;
     let exported = collection_to_file(collection, requests, response_examples)?;
     let json = to_pretty_json(&exported)?;
     std::fs::write(path, json)?;
@@ -96,9 +99,25 @@ pub fn collection_to_file(
     })
 }
 
+#[cfg(test)]
 pub fn import_collection(path: &Path) -> Result<CollectionFile, ExportError> {
     let content = std::fs::read_to_string(path)?;
-    Ok(parse_collection(&content)?)
+    Ok(api900_core::format::parse_collection(&content)?)
+}
+
+pub(crate) fn validate_api_key_locations(requests: &[SavedRequest]) -> Result<(), ExportError> {
+    for request in requests
+        .iter()
+        .filter(|request| request.auth_type == "api_key")
+    {
+        let config = parse_json_object(&request.auth_config)?;
+        if let Some(location) = config.get("api_key_in") {
+            if !matches!(location.as_str(), Some("header" | "query")) {
+                return Err(ExportError::InvalidApiKeyLocation);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_portable_key_values(input: &str) -> Result<Vec<PortableKeyValue>, ExportError> {
@@ -113,11 +132,11 @@ fn parse_json_object(input: &str) -> Result<Value, ExportError> {
     }
 }
 
-pub fn export_openapi_collection(
+pub(crate) fn openapi_json(
     collection: &Collection,
     requests: &[SavedRequest],
-    path: &Path,
-) -> Result<(), ExportError> {
+) -> Result<String, ExportError> {
+    validate_api_key_locations(requests)?;
     let server_url = collection_server_url(requests);
     let mut paths = Map::new();
     let mut security_schemes = Map::new();
@@ -188,9 +207,7 @@ pub fn export_openapi_collection(
         );
     }
 
-    let json = serde_json::to_string_pretty(&Value::Object(root))?;
-    std::fs::write(path, json)?;
-    Ok(())
+    Ok(serde_json::to_string_pretty(&Value::Object(root))?)
 }
 
 fn collection_server_url(requests: &[SavedRequest]) -> String {
@@ -524,6 +541,47 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn invalid_api_key_location_blocks_export_but_remains_in_backup_data() {
+        let collection = Collection {
+            id: "c".into(),
+            name: "collection".into(),
+            description: None,
+            parent_id: None,
+            sort_order: 0,
+            created_at: "".into(),
+            updated_at: "".into(),
+        };
+        let mut request = SavedRequest {
+            id: "r".into(),
+            collection_id: "c".into(),
+            name: "request".into(),
+            method: "GET".into(),
+            url: "https://example.test".into(),
+            headers: "[]".into(),
+            params: "[]".into(),
+            body_type: "none".into(),
+            body: "".into(),
+            auth_type: "api_key".into(),
+            auth_config: r#"{"api_key_in":"cookie"}"#.into(),
+            pre_request_script: "".into(),
+            test_script: "".into(),
+            settings: "{}".into(),
+            sort_order: 0,
+            created_at: "".into(),
+            updated_at: "".into(),
+        };
+        assert!(validate_api_key_locations(&[request.clone()]).is_err());
+        let backup = collection_to_file(&collection, &[request.clone()], &HashMap::new()).unwrap();
+        assert_eq!(backup.requests[0].auth_config["api_key_in"], "cookie");
+        request.auth_config = r#"{"api_key_in":""}"#.into();
+        assert!(validate_api_key_locations(&[request.clone()]).is_err());
+        request.auth_config = "{}".into();
+        assert!(validate_api_key_locations(&[request.clone()]).is_ok());
+        request.auth_config = r#"{"api_key_in":"query"}"#.into();
+        assert!(validate_api_key_locations(&[request]).is_ok());
+    }
+
+    #[test]
     fn test_export_and_import_collection() {
         let dir = std::env::temp_dir();
         let path = dir.join(format!(
@@ -716,7 +774,7 @@ mod tests {
             updated_at: "2026-01-01T00:00:00Z".to_string(),
         }];
 
-        export_openapi_collection(&collection, &requests, &path).unwrap();
+        std::fs::write(&path, openapi_json(&collection, &requests).unwrap()).unwrap();
         let exported: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
 

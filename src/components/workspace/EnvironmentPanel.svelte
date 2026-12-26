@@ -28,7 +28,7 @@
     {#if variables.filter((variable) => variable.enabled && variable.key.trim()).length === 0}
       <p class="p-3 text-sm text-text-muted">No enabled variables.</p>
     {:else}
-      {#each variables.filter((variable) => variable.enabled && variable.key.trim()) as variable (variable.key)}
+      {#each variables.filter((variable) => variable.enabled && variable.key.trim()) as variable}
         <button
           class="mb-1 flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-surface-hover"
           onclick={() => copyToken(variable.key)}

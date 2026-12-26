@@ -1,6 +1,5 @@
 <script lang="ts">
   import { invoke } from '../../lib/tauri'
-  import { open } from '@tauri-apps/plugin-dialog'
   import { GitBranch, GitCommit, GitPullRequest, Upload, Download, FolderOpen, RefreshCw, FileJson } from '@lucide/svelte'
 
   type SyncConfig = {
@@ -22,6 +21,7 @@
   }
 
   let config = $state<SyncConfig | null>(null)
+  let trusted = $state(false)
   let gitStatus = $state<GitStatus | null>(null)
   let collections = $state<string[]>([])
   let localCollections = $state<LocalCollection[]>([])
@@ -35,7 +35,7 @@
     try {
       config = await invoke<SyncConfig | null>('sync_get_config')
       localCollections = await invoke<LocalCollection[]>('list_collections')
-      if (config?.directory) await refreshStatus()
+      // Trust is session-only. Re-select and approve before running Git.
     } catch (e) {
       error = String(e)
     }
@@ -58,13 +58,17 @@
   }
 
   async function pickDirectory() {
-    const selected = await open({ directory: true, multiple: false })
-    if (selected && typeof selected === 'string') {
-      if (!config) {
-        config = { directory: selected, auto_sync: false, author_name: '', author_email: '' }
-      } else {
-        config.directory = selected
+    error = null
+    try {
+      const selected = await invoke<SyncConfig | null>('sync_choose_and_trust_directory')
+      if (selected) {
+        config = selected
+        trusted = true
+        await refreshStatus()
       }
+    } catch (e) {
+      trusted = false
+      error = String(e)
     }
   }
 
@@ -163,9 +167,9 @@
     loading = true
     error = null
     try {
-      await invoke<string>('sync_export_collection', { collectionId: collection.id })
+      const path = await invoke<string>('sync_export_collection', { collectionId: collection.id })
       await refreshStatus()
-      success = `Exported "${collection.name}" to the sync directory`
+      success = `Exported to ${path}. Earlier snapshots remain in the sync directory.`
       setTimeout(() => (success = null), 3000)
     } catch (e) {
       error = String(e)
@@ -199,7 +203,7 @@
         class="flex-1 rounded border border-border bg-bg px-3 py-2 text-sm font-mono outline-none focus:border-accent"
         placeholder="/path/to/git/repo"
         value={config?.directory ?? ''}
-        oninput={(e) => { if (!config) config = { directory: '', auto_sync: false, author_name: '', author_email: '' }; config.directory = e.currentTarget.value }}
+        readonly
       />
       <button
         class="flex items-center gap-2 rounded-md border border-border bg-bg px-3 py-2 text-sm transition-colors hover:bg-surface-hover"
@@ -211,6 +215,7 @@
       <button
         class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover"
         onclick={saveConfig}
+        disabled={!trusted}
       >
         Save
       </button>
@@ -238,9 +243,10 @@
     {/if}
   </div>
 
-  {#if config?.directory}
+  {#if config?.directory && trusted}
     <div class="mb-6 rounded-lg border border-border bg-surface p-4">
       <h3 class="mb-3 text-sm font-medium">Local Collections</h3>
+      <p class="mb-3 text-xs text-text-muted">Each export creates a new snapshot; earlier snapshots remain in the sync directory.</p>
       {#if localCollections.length === 0}
         <p class="text-sm text-text-muted">Create a collection before exporting it for Git.</p>
       {:else}
@@ -373,7 +379,7 @@
     </div>
   {:else}
     <div class="flex flex-1 items-center justify-center text-text-muted">
-      <p>Configure a sync directory to get started.</p>
+      <p>Select and trust a sync directory to get started. Approval is required each session.</p>
     </div>
   {/if}
 </div>

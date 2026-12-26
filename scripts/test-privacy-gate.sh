@@ -43,6 +43,29 @@ for test_file in "${test_files[@]}"; do
   rm "$test_dir/$test_file"
 done
 
+# Construct credential assignments at runtime so the test itself contains no fixture secret.
+assignment_file="$test_dir/assignments.json"
+for key in 'pass'"word" 'sec'"ret" 'to'"ken" 'api_'"key"; do
+  printf '{"%s":"%s"}\n' "$key" "$credential_value" > "$assignment_file"
+  if output=$(/bin/bash scripts/verify-public-release.sh 2>&1); then
+    echo "FAIL: privacy gate missed quoted credential key"; exit 1
+  fi
+  [[ "$output" == *"possible hardcoded credential found"* ]] || { echo "FAIL: unexpected credential result"; exit 1; }
+  [[ "$output" != *"$credential_value"* ]] || { echo "FAIL: privacy gate disclosed credential fixture"; exit 1; }
+done
+printf '%s=%s\n' 'ACCESS_'"TOKEN" "$credential_value" > "$assignment_file"
+if /bin/bash scripts/verify-public-release.sh >/dev/null 2>&1; then echo "FAIL: privacy gate missed unquoted assignment"; exit 1; fi
+printf '{"%s":"%s"}\n' 'pass'"word" '{{example_variable}}' > "$assignment_file"
+/bin/bash scripts/verify-public-release.sh >/dev/null
+rm "$assignment_file"
+
+# Bash 3 does not interpret \u escapes; test the portable UTF-8 bytes directly.
+punctuation_file="$test_dir/punctuation.txt"
+printf '%s\n' $'\342\200\224' > "$punctuation_file"
+if output=$(/bin/bash scripts/verify-public-release.sh 2>&1); then echo "FAIL: privacy gate missed em dash"; exit 1; fi
+[[ "$output" == *"em dash found"* ]] || { echo "FAIL: unexpected punctuation result"; exit 1; }
+rm "$punctuation_file"
+
 email_file="$test_dir/emails.txt"
 allowed_email='security@900labs.com'
 unexpected_email='private-fixture@'"outside"'.invalid'
