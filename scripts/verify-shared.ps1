@@ -63,49 +63,37 @@ public static class TestWindow {
 }
 '@
 ClickButton '^Add file$'
-$edit = $null
-$open = $null
-for ($n = 0; $n -lt 20; $n++) {
-    $popup = [TestWindow]::GetLastActivePopup($ownerWindow)
-    $front = [TestWindow]::GetForegroundWindow()
-    foreach ($hwnd in @($popup,$front)) {
-        if ($hwnd -eq 0 -or $hwnd -eq $ownerWindow) { continue }
-        $appOwner = [uint32]0
-        $null = [TestWindow]::GetWindowThreadProcessId($hwnd,[ref]$appOwner)
-        if ($appOwner -ne $proc.Id -and [TestWindow]::GetAncestor($hwnd,3) -ne $ownerWindow) { continue }
-        $win = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
-        if ($n -eq 3) { Write-Host "Target popup $($win.Current.ClassName)" }
-        if ($win.Current.ClassName -ne '#32770') { continue }
-        $items = $win.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
-        foreach ($item in $items) {
-            $info = $item.Current
-            if ($n -eq 3 -and $info.ControlType.ProgrammaticName -in @('ControlType.Edit','ControlType.Button','ControlType.ComboBox')) {
-                Write-Host "Dialog control $($info.ControlType.ProgrammaticName) id=$($info.AutomationId) focused=$($info.HasKeyboardFocus)"
-            }
-            if ($info.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and ($info.AutomationId -in @('1148','1001') -or $info.Name -match '^File name' -or $info.HasKeyboardFocus)) { $edit = $item }
-            if ($info.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $info.Name -match '^&?Open$') { $open = $item }
-        }
-        if ($edit -and $open) { break }
-    }
-    if ($edit -and $open) { break }
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = [TestWindow]::GetLastActivePopup($ownerWindow)
+function ConfirmFileDialog {
+    if (!$dialog -or $dialog -eq $ownerWindow -or [TestWindow]::GetForegroundWindow() -ne $dialog) { throw 'Test popup is not in front' }
+    $appOwner = [uint32]0
+    $null = [TestWindow]::GetWindowThreadProcessId($dialog,[ref]$appOwner)
+    if ($appOwner -ne $proc.Id -and [TestWindow]::GetAncestor($dialog,3) -ne $ownerWindow) { throw 'Dialog owner mismatch' }
+    $win = [Windows.Automation.AutomationElement]::FromHandle($dialog)
+    if ($win.Current.ClassName -ne '#32770') { throw 'Expected dialog window' }
+    $searchBox = $win.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty,'SearchEditBox'))
+    if (!$searchBox) { throw 'Expected a file chooser' }
+}
+Start-Sleep -Seconds 2
+$dialog = [TestWindow]::GetLastActivePopup($ownerWindow)
+if ($fixture -notmatch '^[A-Za-z]:\\[A-Za-z0-9._\\ -]+$') { throw 'Unexpected test path' }
+foreach ($key in @('%n','^a',$fixture,'{ENTER}')) {
+    ConfirmFileDialog
+    [System.Windows.Forms.SendKeys]::SendWait($key)
     Start-Sleep -Milliseconds 350
 }
-if (!$edit -or !$open) {
-    $awaiting = @(ReadControls | Where-Object Name -Match 'Waiting for file selection').Count
-    throw "File dialog not found, edit=$([bool]$edit) submit=$([bool]$open) waiting=$awaiting"
-}
-$pathField = $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-$pathField.SetValue($fixture)
-if ($pathField.Current.Value -ne $fixture) { throw 'Wrong fixture' }
-PressControl $open
 $null = FindControl 'attachment-check.bin'
 Write-Host 'PASS native chooser selected a synthetic attachment'
+Start-Sleep 2
 $exe = $proc.Path
 if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(12000)) { throw 'Could not close the first process' }
 Start-Sleep 2
 $proc = Start-Process -FilePath $exe -PassThru
 try {
     Start-Sleep 8
+    ClickButton '^Body$'
     $null = FindControl 'File needs reattachment'
     if (ReadControls | Where-Object Name -Match 'attachment-check.bin') { throw 'Old filename restored' }
     ClickButton '^Send$'
