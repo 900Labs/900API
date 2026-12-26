@@ -41,12 +41,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: efac19595c4b83e8ac6cd53de42747552728c0c4
+          ref: 4823213a68fe8a212642510c94efd2a191bc04c9
           path: source
           persist-credentials: false
       - name: Verify candidate
         shell: bash
-        run: test "$(git rev-parse HEAD)" = efac19595c4b83e8ac6cd53de42747552728c0c4
+        run: test "$(git rev-parse HEAD)" = 4823213a68fe8a212642510c94efd2a191bc04c9
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: 22
@@ -186,7 +186,7 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: efac19595c4b83e8ac6cd53de42747552728c0c4
+          ref: 4823213a68fe8a212642510c94efd2a191bc04c9
           persist-credentials: false
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
         with:
@@ -196,7 +196,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = efac19595c4b83e8ac6cd53de42747552728c0c4
+          test "$(git rev-parse HEAD)" = 4823213a68fe8a212642510c94efd2a191bc04c9
           mkdir release-assets
           while IFS= read -r -d '' file; do
             name="$(basename "$file")"
