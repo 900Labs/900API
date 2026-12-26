@@ -876,21 +876,46 @@ fn postman_auth(
     let Some(auth) = auth else { return none_auth() };
     let config = match auth.auth_type.as_str() {
         "noauth" => return none_auth(),
-        "bearer" => serde_json::json!({
-            "auth_type": "bearer",
-            "token": postman_auth_field(&auth.bearer, "token").unwrap_or_default(),
-        }),
-        "basic" => serde_json::json!({
-            "auth_type": "basic",
-            "username": postman_auth_field(&auth.basic, "username").unwrap_or_default(),
-            "password": postman_auth_field(&auth.basic, "password").unwrap_or_default(),
-        }),
-        "apikey" => serde_json::json!({
-            "auth_type": "api_key",
-            "api_key_name": postman_auth_field(&auth.apikey, "key").unwrap_or_default(),
-            "api_key": postman_auth_field(&auth.apikey, "value").unwrap_or_default(),
-            "api_key_in": postman_auth_field(&auth.apikey, "in").unwrap_or("header"),
-        }),
+        "bearer" => {
+            let token = postman_auth_field(&auth.bearer, "token").unwrap_or_default();
+            if token.trim().is_empty() {
+                warnings.push(format!(
+                    "“{name}” has no Bearer token. Set it before sending."
+                ));
+            }
+            serde_json::json!({ "auth_type": "bearer", "token": token })
+        }
+        "basic" => {
+            let username = postman_auth_field(&auth.basic, "username").unwrap_or_default();
+            let password = postman_auth_field(&auth.basic, "password").unwrap_or_default();
+            if username.trim().is_empty() || password.trim().is_empty() {
+                warnings.push(format!(
+                    "“{name}” has a blank Basic username or password. Check whether this is intentional."
+                ));
+            }
+            serde_json::json!({ "auth_type": "basic", "username": username, "password": password })
+        }
+        "apikey" => {
+            let key = postman_auth_field(&auth.apikey, "key").unwrap_or_default();
+            let value = postman_auth_field(&auth.apikey, "value").unwrap_or_default();
+            let location = postman_auth_field(&auth.apikey, "in").unwrap_or("header");
+            if key.trim().is_empty() || value.trim().is_empty() {
+                warnings.push(format!(
+                    "“{name}” needs an API key name and value before sending."
+                ));
+            }
+            if !matches!(location, "header" | "query") {
+                warnings.push(format!(
+                    "“{name}” has an invalid API key location. Choose header or query before sending."
+                ));
+            }
+            serde_json::json!({
+                "auth_type": "api_key",
+                "api_key_name": key,
+                "api_key": value,
+                "api_key_in": location,
+            })
+        }
         _ => {
             warnings.push(format!(
                 "Set up authentication manually for “{name}”. Its authentication type was skipped."
@@ -981,6 +1006,71 @@ mod tests {
         let result = import_postman_details(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         result
+    }
+
+    #[test]
+    fn postman_auth_warns_without_disclosing_values_and_preserves_overrides() {
+        let result = import_fixture(serde_json::json!({
+            "info": {"name": "Auth"},
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": ""}]},
+            "item": [
+                {"name": "inherited", "request": {"method": "GET", "url": "https://example.test"}},
+                {"name": "public", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "noauth"}}},
+                {"name": "basic", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "basic", "basic": [
+                    {"key": "username", "value": "sensitive-user"}, {"key": "password", "value": ""}
+                ]}}},
+                {"name": "key", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "apikey", "apikey": [
+                    {"key": "key", "value": ""}, {"key": "value", "value": "sensitive-value"}, {"key": "in", "value": "invalid-secret"}
+                ]}}},
+                {"name": "valid", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "bearer", "bearer": [
+                    {"key": "token", "value": "{{token}}"}
+                ]}}}
+            ]
+        }));
+        assert_eq!(
+            result
+                .requests
+                .iter()
+                .map(|r| r.auth_type.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bearer", "none", "basic", "api_key", "bearer"]
+        );
+        let basic: Value = serde_json::from_str(&result.requests[2].auth_config).unwrap();
+        assert_eq!(basic["username"], "sensitive-user");
+        assert_eq!(basic["password"], "");
+        let key: Value = serde_json::from_str(&result.requests[3].auth_config).unwrap();
+        assert_eq!(key["api_key"], "sensitive-value");
+        assert_eq!(key["api_key_in"], "invalid-secret");
+        let valid: Value = serde_json::from_str(&result.requests[4].auth_config).unwrap();
+        assert_eq!(valid["token"], "{{token}}");
+        let warnings = result.warnings.join(" ");
+        assert_eq!(result.warnings.len(), 4);
+        assert!(warnings.contains("“inherited”"));
+        assert!(
+            warnings.contains("Bearer token")
+                && warnings.contains("Basic username")
+                && warnings.contains("API key name")
+                && warnings.contains("API key location")
+        );
+        assert!(!warnings.contains("sensitive") && !warnings.contains("invalid-secret"));
+    }
+
+    #[test]
+    fn postman_auth_missing_fields_and_default_location() {
+        let result = import_fixture(serde_json::json!({
+            "info": {"name": "Auth"},
+            "item": [
+                {"name": "bearer", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "bearer"}}},
+                {"name": "basic", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "basic"}}},
+                {"name": "key", "request": {"method": "GET", "url": "https://example.test", "auth": {"type": "apikey", "apikey": [
+                    {"key": "key", "value": "X-Key"}, {"key": "value", "value": "{{key}}"}
+                ]}}}
+            ]
+        }));
+        assert_eq!(result.warnings.len(), 2);
+        let key: Value = serde_json::from_str(&result.requests[2].auth_config).unwrap();
+        assert_eq!(key["api_key_in"], "header");
+        assert_eq!(key["api_key"], "{{key}}");
     }
 
     #[test]

@@ -84,7 +84,10 @@
 
   function openRestAndDispatch(name: string) {
     activeView = 'requests'
-    setTimeout(() => dispatchClientAction(name), 0)
+    // The REST editor stays mounted. Check the current tab and pending picker
+    // now, before a picker completion or tab switch can change what Send means.
+    if (name === 'send-request') dispatchClientAction(name)
+    else setTimeout(() => dispatchClientAction(name), 0)
   }
 
   function shortUrl(value: string): string {

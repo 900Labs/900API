@@ -271,6 +271,58 @@ pub(crate) async fn send_request_in_session(
     send_request_with_upload(config, cookies, None).await
 }
 
+async fn multipart_request(
+    request: reqwest::RequestBuilder,
+    form: reqwest::multipart::Form,
+    follow_redirects: bool,
+) -> Result<reqwest::RequestBuilder, HttpError> {
+    use http_body_util::BodyExt;
+
+    let (client, request) = request.build_split();
+    let mut request = request?;
+    // Only the encoder can set the boundary and wire length.
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::TRANSFER_ENCODING,
+    ] {
+        request.headers_mut().remove(name);
+    }
+    let builder = reqwest::RequestBuilder::from_parts(client, request).multipart(form);
+    if !follow_redirects {
+        return Ok(builder);
+    }
+
+    // reqwest cannot replay a streaming body on 307/308. All our parts are
+    // in-memory text or known-length files. Reserve the encoded size once
+    // and let the existing redirect policy replay those exact bytes.
+    let (client, request) = builder.build_split();
+    let mut request = request?;
+    let invalid_length = || HttpError::RequestFailed("Invalid encoded multipart length".into());
+    let length = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+        .ok_or_else(invalid_length)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(|_| {
+        HttpError::RequestFailed("Not enough memory to follow multipart redirects. Turn off Follow redirects to stream the request.".into())
+    })?;
+    let mut body = request.body_mut().take().ok_or_else(invalid_length)?;
+    while let Some(frame) = body.frame().await {
+        let data = frame?.into_data().map_err(|_| invalid_length())?;
+        if data.len() > length - bytes.len() {
+            return Err(invalid_length());
+        }
+        bytes.extend_from_slice(&data);
+    }
+    if bytes.len() != length {
+        return Err(invalid_length());
+    }
+    *request.body_mut() = Some(bytes.into());
+    Ok(reqwest::RequestBuilder::from_parts(client, request))
+}
+
 pub(crate) async fn send_request_with_upload(
     config: &RequestConfig,
     cookies: Option<&CookieSession>,
@@ -438,7 +490,7 @@ pub(crate) async fn send_request_with_upload(
                     .mime_str("application/octet-stream")?;
                 form = form.part(part.field, file);
             }
-            request.multipart(form)
+            multipart_request(request, form, config.settings.follow_redirects).await?
         }
         None => match &config.body_type {
             BodyType::None => request,
@@ -463,7 +515,7 @@ pub(crate) async fn send_request_with_upload(
                 {
                     form = form.text(entry.key, entry.value);
                 }
-                request.multipart(form)
+                multipart_request(request, form, config.settings.follow_redirects).await?
             }
             BodyType::XWwwFormUrlencoded => {
                 let form_data = parse_form_fields(&config.body, "URL-encoded form")?
@@ -921,7 +973,181 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upload_redirect_cannot_send_binary_to_another_origin() {
+    async fn multipart_redirects_replay_the_same_body_and_framing() {
+        use crate::uploads::UploadPart;
+        use axum::{body::Bytes, http, routing::any, Router};
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new().route(
+            "/:status",
+            any({
+                let captured = captured.clone();
+                move |method: http::Method,
+                      uri: http::Uri,
+                      headers: http::HeaderMap,
+                      body: Bytes| {
+                    let captured = captured.clone();
+                    async move {
+                        assert!(headers.get_all(http::header::CONTENT_LENGTH).iter().count() <= 1);
+                        assert!(headers.get_all(http::header::CONTENT_TYPE).iter().count() <= 1);
+                        assert!(!headers.contains_key(http::header::TRANSFER_ENCODING));
+                        let content_type = headers.get(http::header::CONTENT_TYPE).cloned();
+                        let content_length = headers.get(http::header::CONTENT_LENGTH).cloned();
+                        captured
+                            .lock()
+                            .unwrap()
+                            .push((method, content_type, content_length, body));
+                        let status = uri.path().trim_start_matches('/');
+                        if status == "target" {
+                            return (http::StatusCode::OK, [("x-test-target", "ok")]);
+                        }
+                        (
+                            http::StatusCode::from_bytes(status.as_bytes()).unwrap(),
+                            [("location", "/target")],
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let payload = Bytes::from_static(&[0x00, 0xFE, 0xFF, 0x0D, 0x0A]);
+        let make_upload = || {
+            Some(UploadBody::Multipart(vec![UploadPart {
+                field: "attachment".into(),
+                name: "test.bin".into(),
+                bytes: payload.clone(),
+            }]))
+        };
+        let mut config: RequestConfig = serde_json::from_value(serde_json::json!({
+            "url":base,"method":"POST","body_type":"form_data",
+            "body":r#"[{"key":"project","value":"synthetic"}]"#
+        }))
+        .unwrap();
+
+        for status in [307, 308] {
+            config.url = format!("{base}/{status}");
+            for upload in [make_upload(), None] {
+                let has_file = upload.is_some();
+                if !has_file {
+                    config.headers = [
+                        ("Content-Length", "13"),
+                        ("Content-Type", "wrong/boundary"),
+                        ("Transfer-Encoding", "chunked"),
+                    ]
+                    .into_iter()
+                    .map(|(key, value)| KeyValue {
+                        key: key.into(),
+                        value: value.into(),
+                        enabled: true,
+                    })
+                    .collect();
+                }
+                let response = send_request_with_upload(&config, None, upload)
+                    .await
+                    .unwrap();
+                assert_eq!(response.status, 200);
+                config.headers.clear();
+                let hits = std::mem::take(&mut *captured.lock().unwrap());
+                assert_eq!(hits.len(), 2);
+                assert_eq!(hits[0], hits[1], "{status} must replay identical bytes");
+                assert_eq!(hits[0].0, http::Method::POST);
+                assert!(hits[0]
+                    .1
+                    .as_ref()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("multipart/form-data; boundary="));
+                assert_eq!(
+                    hits[0].2.as_ref().unwrap().to_str().unwrap(),
+                    hits[0].3.len().to_string()
+                );
+                assert!(hits[0]
+                    .3
+                    .windows(b"synthetic".len())
+                    .any(|window| window == b"synthetic"));
+                assert_eq!(
+                    hits[0]
+                        .3
+                        .windows(payload.len())
+                        .any(|window| window == payload.as_ref()),
+                    has_file
+                );
+            }
+        }
+
+        for (status, method, redirected_method) in [
+            (301, HttpMethod::POST, http::Method::GET),
+            (302, HttpMethod::POST, http::Method::GET),
+            (303, HttpMethod::POST, http::Method::GET),
+            (303, HttpMethod::HEAD, http::Method::HEAD),
+        ] {
+            config.url = format!("{base}/{status}");
+            config.method = method;
+            let response = send_request_with_upload(&config, None, make_upload())
+                .await
+                .unwrap();
+            assert_eq!(response.status, 200);
+            let hits = std::mem::take(&mut *captured.lock().unwrap());
+            assert_eq!(hits.len(), 2);
+            assert!(
+                !hits[0].3.is_empty(),
+                "the initial request has its multipart body"
+            );
+            assert_eq!(hits[1].0, redirected_method);
+            assert!(hits[1].1.is_none());
+            assert!(hits[1].3.is_empty(), "{status} must not replay payload");
+        }
+
+        config.url = format!("{base}/307");
+        config.method = HttpMethod::POST;
+        config.settings.follow_redirects = false;
+        let response = send_request_with_upload(&config, None, make_upload())
+            .await
+            .unwrap();
+        assert_eq!(response.status, 307);
+        let hits = std::mem::take(&mut *captured.lock().unwrap());
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0]
+            .3
+            .windows(payload.len())
+            .any(|window| window == payload.as_ref()));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn multipart_uses_exact_wire_length_and_only_buffers_for_redirects() {
+        for follow in [true, false] {
+            for form in [
+                reqwest::multipart::Form::new(),
+                reqwest::multipart::Form::new().text("note", "line one\nline two"),
+            ] {
+                let request =
+                    multipart_request(Client::new().post("http://127.0.0.1"), form, follow)
+                        .await
+                        .unwrap()
+                        .build()
+                        .unwrap();
+                let wire_length: usize = request.headers()[header::CONTENT_LENGTH]
+                    .to_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let bytes = request.body().unwrap().as_bytes();
+                if follow || wire_length == 0 {
+                    assert_eq!(bytes.unwrap().len(), wire_length);
+                } else {
+                    assert!(bytes.is_none());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_redirect_cannot_send_files_to_another_origin() {
         use axum::{routing::any, Router};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -972,6 +1198,24 @@ mod tests {
             200
         );
         assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+        let multipart_config = RequestConfig {
+            body_type: BodyType::FormData,
+            ..config
+        };
+        let response = send_request_with_upload(
+            &multipart_config,
+            None,
+            Some(UploadBody::Multipart(vec![crate::uploads::UploadPart {
+                field: "file".into(),
+                name: "test.bin".into(),
+                bytes: bytes::Bytes::from_static(b"synthetic"),
+            }])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status, 307);
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+
         source_server.abort();
         target_server.abort();
     }

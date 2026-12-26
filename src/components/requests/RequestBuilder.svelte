@@ -139,19 +139,25 @@
   let uploadMessage = $state<string | null>(null)
   const maxUploadBytes = 16 * 1024 * 1024
   let pickerGeneration = 0
+  let pendingPicker = $state<{ tabId: string; generation: number } | null>(null)
+
+  function invalidatePicker() {
+    pickerGeneration++
+    pendingPicker = null
+  }
 
   function releaseUpload(token?: string) {
     if (token) void invoke('release_upload_file', { token }).catch(() => {})
   }
 
   function clearUploads(tabId: string) {
-    pickerGeneration++
+    invalidatePicker()
     for (const row of uploads.get(tabId) ?? []) releaseUpload(row.token)
     uploads.delete(tabId)
   }
 
   function removeUpload(rowId: string) {
-    pickerGeneration++
+    invalidatePicker()
     const rows = activeUploads
     const row = rows.find((item) => item.id === rowId)
     releaseUpload(row?.token)
@@ -163,12 +169,14 @@
   async function pickUpload(rowId?: string) {
     const tabId = activeRequestTabId
     const mode = bodyType
-    const generation = ++pickerGeneration
+    invalidatePicker()
+    const generation = pickerGeneration
     if (!rowId && activeUploads.length >= (mode === 'binary' ? 1 : 8)) {
       uploadMessage = 'You can attach up to 8 files (one for binary).'
       return
     }
     uploadMessage = null
+    pendingPicker = { tabId, generation }
     try {
       const file = await invoke<PickedUpload | null>('choose_upload_file')
       if (!file) return
@@ -193,6 +201,8 @@
       if (generation === pickerGeneration && tabId === activeRequestTabId) {
         uploadMessage = `Could not choose file. ${String(e)}`
       }
+    } finally {
+      if (pendingPicker?.tabId === tabId && pendingPicker.generation === generation) pendingPicker = null
     }
   }
 
@@ -550,7 +560,7 @@
   }
 
   function applyDraft(draft: RequestDraft) {
-    pickerGeneration++
+    invalidatePicker()
     if (!uploads.has(draft.tabId) && draft.uploadFields.length) {
       uploads.set(draft.tabId, draft.uploadFields.map((field) => ({ id: newId(), field })))
     }
@@ -860,6 +870,7 @@
     if (loading || !url.trim() || showSaveDialog) return
     const tabId = activeRequestTabId
     const rows = activeUploads
+    if (pendingPicker?.tabId === tabId) { configTab = 'body'; return }
     if (bodyType === 'binary' && !rows.length) uploadMessage = 'Add a file before sending a binary body.'
     else if (rows.some((row) => !row.token)) uploadMessage = 'Reattach every file before sending, or remove its placeholder.'
     else if (bodyType === 'form_data' && rows.some((row) => !row.field.trim())) uploadMessage = 'Enter a field name for every file.'
@@ -2001,7 +2012,7 @@
   }
 
   $effect(() => () => {
-    pickerGeneration++
+    invalidatePicker()
     for (const rows of uploads.values()) for (const row of rows) releaseUpload(row.token)
   })
 
@@ -2146,13 +2157,13 @@
       bind:value={url}
       list="env-variable-suggestions"
       oninput={markDirty}
-      onkeydown={(e) => e.key === 'Enter' && sendRequest()}
+      onkeydown={(e) => e.key === 'Enter' && !e.ctrlKey && !e.metaKey && sendRequest()}
     />
     <button
       class="flex items-center gap-2 rounded-md border px-4 py-2 text-sm font-medium transition-colors disabled:opacity-50 {loading ? 'border-border bg-surface hover:bg-surface-hover' : 'border-transparent bg-accent text-white hover:bg-accent-hover'}"
       bind:this={sendButton}
       onclick={() => loading ? cancelAttempt(activeRequestTabId) : sendRequest()}
-      disabled={!loading && !url.trim()}
+      disabled={!loading && (!url.trim() || pendingPicker?.tabId === activeRequestTabId)}
     >
       {#if loading}
         <LoaderCircle class="h-4 w-4 animate-spin" />
@@ -2296,6 +2307,9 @@
         </div>
       {:else if configTab === 'body'}
         <div class="space-y-3">
+          {#if pendingPicker?.tabId === activeRequestTabId}
+            <p role="status" class="text-xs text-text-muted">Waiting for file selection to finish...</p>
+          {/if}
           <div class="flex flex-wrap gap-2">
             {#each bodyTypes as bt (bt)}
               <button
