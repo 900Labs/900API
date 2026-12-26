@@ -1,4 +1,4 @@
-// Optional browser smoke test of the production UI. See docs/QUALITY_GATE.md.
+// Browser regression test of the production UI. See docs/QUALITY_GATE.md.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -15,12 +15,21 @@ const cases = [
   ['en', 'Send', 'Shared-computer mode', 'Save Request', 'Save', 'Getting Started'],
 ]
 
+const updates = {
+  es: ['Actualizar solicitud', 'Esta solicitud permanece en su colección actual. Arrástrala en Colecciones para moverla.', 'Actualizar'],
+  fr: ['Mettre à jour la requête', 'Cette requête reste dans sa collection actuelle. Faites-la glisser dans Collections pour la déplacer.', 'Mettre à jour'],
+  de: ['Anfrage aktualisieren', 'Die Anfrage bleibt in ihrer Sammlung. Unter „Sammlungen“ können Sie sie in eine andere Sammlung ziehen.', 'Aktualisieren'],
+  ja: ['リクエストを更新', 'このリクエストは現在のコレクションに残ります。移動するには、コレクション内でドラッグしてください。', '更新'],
+  zh: ['更新请求', '此请求将保留在当前集合中。要移动它，请在集合中拖动它。', '更新'],
+  en: ['Update Request', 'This request stays in its current collection. Drag it in Collections to move it.', 'Update'],
+}
+
 async function exercise(engine) {
   const browser = await engine.launch()
   const errors = []
   try {
     const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
-    page.setDefaultTimeout(4000)
+    page.setDefaultTimeout(process.env.CI ? 12000 : 4000)
     page.on('pageerror', e => errors.push(e.message))
     await page.route('**/*', route => {
       const url = new URL(route.request().url())
@@ -30,6 +39,8 @@ async function exercise(engine) {
     })
     await page.addInitScript(() => {
       window.saves = []
+      window.updates = []
+      window.collectionsCreated = []
       window.__TAURI_INTERNALS__ = {
         transformCallback: () => 1,
         unregisterCallback() {},
@@ -41,7 +52,11 @@ async function exercise(engine) {
             })
           }
           if (cmd === 'get_app_version') return '0.4.1'
-          if (cmd === 'create_collection') return { id: 'group', name: args.name, parent_id: null }
+          if (cmd === 'create_collection') {
+            window.collectionsCreated.push(args)
+            return { id: 'group', name: args.name, parent_id: null }
+          }
+          if (cmd === 'update_request') { window.updates.push(args); return null }
           if (cmd === 'create_request') {
             window.saves.push(args)
             return { id: 'saved' }
@@ -136,6 +151,7 @@ async function exercise(engine) {
       const name = dialog.locator('#save-name-input')
       assert(await name.evaluate(input => input === document.activeElement))
       const originalName = await name.inputValue()
+      const requestName = page.getByRole('textbox', { name: await name.getAttribute('placeholder'), exact: true })
       await name.fill('Discard this rename')
       await page.keyboard.press('Escape')
       await dialog.waitFor({ state: 'hidden' })
@@ -148,14 +164,39 @@ async function exercise(engine) {
       await name.press('Enter')
       await dialog.waitFor({ state: 'hidden' })
       assert.deepEqual(await page.evaluate(() => window.saves.map(s => s.name)), ['Project 42'])
+      assert.equal(await requestName.inputValue(), 'Project 42')
+      await requestName.fill('')
+      await saveButton.click()
+      const updateDialog = page.locator('dialog[open]')
+      await updateDialog.waitFor()
+      assert.equal(await updateDialog.locator('#save-collection-select, #new-collection-name').count(), 0)
+      assert.equal(await updateDialog.locator('select').count(), 0)
+      const [updateTitle, updateHint, updateLabel] = updates[locale]
+      assert.equal(await updateDialog.locator('#save-request-title').innerText(), updateTitle)
+      assert.equal(await updateDialog.getByText(updateHint, { exact: true }).count(), 1)
+      assert.equal(await updateDialog.locator('[type="submit"]').innerText(), updateLabel)
+      const updateName = updateDialog.locator('#save-name-input')
+      await updateName.fill('  ')
+      assert(await updateDialog.locator('[type="submit"]').isDisabled())
+      await updateName.fill('Discard update')
+      await page.keyboard.press('Escape')
+      await updateDialog.waitFor({ state: 'hidden' })
+      assert.deepEqual(await page.evaluate(() => [window.saves.length, window.collectionsCreated.length, window.updates.length]), [1, 1, 0])
+      await saveButton.click()
+      await updateDialog.waitFor()
+      await updateName.fill('Renamed 42')
+      await updateDialog.locator('[type="submit"]').click()
+      await updateDialog.waitFor({ state: 'hidden' })
+      assert.deepEqual(await page.evaluate(() => ({ saves: window.saves.length, collections: window.collectionsCreated.length, updates: window.updates.map(({ id, name }) => ({ id, name })) })),
+        { saves: 1, collections: 1, updates: [{ id: 'saved', name: 'Renamed 42' }] })
       await trigger.click()
       await menu.locator('button[lang="' + (locale === 'en' ? 'fr' : 'en') + '"]').click()
-      assert.equal(await page.locator('input').evaluateAll(xs => xs.filter(x => x.value === 'Project 42').length), 1)
+      assert.equal(await page.locator('input').evaluateAll(xs => xs.filter(x => x.value === 'Renamed 42').length), 1)
       await page.evaluate(() => localStorage.clear())
       await page.reload()
     }
     assert.deepEqual(errors, [])
-    console.log(engine.name(), 'passed chooser, privacy links, six localized send/save flows and preserved names')
+    console.log(engine.name(), 'passed delayed Save, chooser, privacy links and six localized send/save/update flows')
   } finally {
     await browser.close()
   }

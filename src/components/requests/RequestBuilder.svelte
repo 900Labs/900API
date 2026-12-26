@@ -365,6 +365,7 @@
   let dialogName = $state('')
   let saveCollectionId = $state('')
   let newCollectionName = $state('')
+  let missingSaveDestination = $derived(!currentRequestId && !saveCollectionId && !newCollectionName.trim())
   let savingRequest = $state(false)
   let saveError = $state<string | null>(null)
   const saveNotices = new SvelteMap<string, string>()
@@ -1886,17 +1887,21 @@
     const attempt = ++saveDialogGeneration
     const viewGeneration = getRestViewGeneration()
     const isCurrent = () => attempt === saveDialogGeneration && viewGeneration === getRestViewGeneration() && activeRequestTabId === originId
-    let loadedCollections: Collection[]
-    try {
-      loadedCollections = await invoke<Collection[]>('list_collections')
-    } catch (e) {
-      if (isCurrent()) error = `${$t('save.loadCollectionsError')} ${String(e)}`
-      return
+    let loadedCollections: Collection[] | undefined
+    if (!currentRequestId) {
+      try {
+        loadedCollections = await invoke<Collection[]>('list_collections')
+      } catch (e) {
+        if (isCurrent()) error = `${$t('save.loadCollectionsError')} ${String(e)}`
+        return
+      }
     }
     if (!isCurrent() || discardDialog.open || showSaveDialog || savingRequest) return
-    collections = loadedCollections
-    saveCollectionId = collections.find((collection) => collection.id === currentCollectionId)?.id ?? collections[0]?.id ?? ''
-    newCollectionName = collections.length === 0 && url === '900api://local-example/hello' ? $t('save.gettingStarted') : ''
+    if (loadedCollections) {
+      collections = loadedCollections
+      saveCollectionId = collections.find((collection) => collection.id === currentCollectionId)?.id ?? collections[0]?.id ?? ''
+      newCollectionName = collections.length === 0 && url === '900api://local-example/hello' ? $t('save.gettingStarted') : ''
+    }
     saveError = null
     dialogName = saveName.trim() ? saveName : `${method} ${url}`
     showSaveDialog = true
@@ -1908,8 +1913,7 @@
   function saveOrPrompt() {
     if (guardApiKeyLocation() || guardUploadExport()) return
     if (savingRequest || showSaveDialog) return
-    if (currentRequestId && currentCollectionId && saveName.trim()) {
-      saveCollectionId = currentCollectionId
+    if (currentRequestId && saveName.trim()) {
       saveRequest()
     } else {
       openSaveDialog()
@@ -1919,13 +1923,13 @@
   async function saveRequest() {
     if (guardApiKeyLocation() || guardUploadExport()) return
     const targetName = (showSaveDialog ? dialogName : saveName).trim()
-    if (savingRequest || !targetName || (!saveCollectionId && !newCollectionName.trim())) return
+    if (savingRequest || !targetName || missingSaveDestination) return
     savingRequest = true
     saveError = null
     const originId = activeRequestTabId
     const draft = snapshotCurrentDraft()
     const savedSnapshot = JSON.stringify(restDraftFields(draft))
-    let targetCollectionId = saveCollectionId
+    let targetCollectionId = draft.requestId ? draft.collectionId : saveCollectionId
     let savedId = draft.requestId
     const payload = {
       name: targetName, method: draft.method, url: draft.url,
@@ -1935,7 +1939,7 @@
       testScript: draft.testScript, settings: JSON.stringify(buildRequestSettings()),
     }
     try {
-      if (!targetCollectionId) {
+      if (!savedId && !targetCollectionId) {
         const collection = await invoke<Collection>('create_collection', { name: newCollectionName.trim(), parentId: null })
         collections = [...collections, collection]
         targetCollectionId = collection.id
@@ -2873,31 +2877,35 @@
       event.stopPropagation()
     }
   }} oncancel={(event) => { if (savingRequest) event.preventDefault() }} onclose={() => { showSaveDialog = false }}>
-    <h3 id="save-request-title" class="mb-4 text-lg font-medium">{$t('save.title')}</h3>
+    <h3 id="save-request-title" class="mb-4 text-lg font-medium">{$t(currentRequestId ? 'save.updateTitle' : 'save.title')}</h3>
     <form onsubmit={(event) => { event.preventDefault(); saveRequest() }}>
       <fieldset class="space-y-3" disabled={savingRequest}>
         <div>
           <label for="save-name-input" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.name')}</label>
           <input id="save-name-input" type="text" class="min-h-9 w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={dialogName} placeholder={$t('save.requestName')} />
         </div>
-        <div>
-          <label for="save-collection-select" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.collection')}</label>
-          <select id="save-collection-select" class="min-h-9 w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveCollectionId}>
-            <option value="">{$t('save.createCollection')}</option>
-            {#each collectionOptions as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
-          </select>
-        </div>
-        {#if !saveCollectionId}
+        {#if currentRequestId}
+          <p class="text-xs text-text-muted">{$t('save.updateCollectionHint')}</p>
+        {:else}
           <div>
-            <label for="new-collection-name" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.newCollectionName')}</label>
-            <input id="new-collection-name" class="min-h-9 w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={newCollectionName} placeholder={$t('save.collectionName')} />
+            <label for="save-collection-select" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.collection')}</label>
+            <select id="save-collection-select" class="min-h-9 w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={saveCollectionId}>
+              <option value="">{$t('save.createCollection')}</option>
+              {#each collectionOptions as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
+            </select>
           </div>
+          {#if !saveCollectionId}
+            <div>
+              <label for="new-collection-name" class="mb-1 block text-xs font-medium text-text-muted">{$t('save.newCollectionName')}</label>
+              <input id="new-collection-name" class="min-h-9 w-full rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" bind:value={newCollectionName} placeholder={$t('save.collectionName')} />
+            </div>
+          {/if}
         {/if}
-        {#if !dialogName.trim() || (!saveCollectionId && !newCollectionName.trim())}<p class="text-xs text-text-muted">{$t('save.validation')}</p>{/if}
+        {#if !dialogName.trim() || missingSaveDestination}<p class="text-xs text-text-muted">{$t(currentRequestId ? 'save.nameRequired' : 'save.validation')}</p>{/if}
         {#if saveError}<p role="alert" class="text-sm text-error">{saveError}</p>{/if}
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" class="rounded-md border border-border bg-surface px-4 py-2 text-sm text-text-muted hover:text-text" onclick={() => saveDialog?.close()}>{$t('common.cancel')}</button>
-          <button type="submit" class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" disabled={savingRequest || !dialogName.trim() || (!saveCollectionId && !newCollectionName.trim())}>{currentRequestId ? $t('save.update') : $t('common.save')}</button>
+          <button type="submit" class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50" disabled={savingRequest || !dialogName.trim() || missingSaveDestination}>{currentRequestId ? $t('save.update') : $t('common.save')}</button>
         </div>
       </fieldset>
       {#if savingRequest}<p role="status" class="mt-2 text-sm text-text-muted">{$t('save.pending')}</p>{/if}
