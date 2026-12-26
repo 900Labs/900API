@@ -17,7 +17,7 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 
 ## What You Can Do
 
-This guide covers the **0.4.0 release candidate**. Check the version on [GitHub Releases](https://github.com/900Labs/900API/releases/latest) before downloading. The 0.3.0 installers lack the features listed under [What changes in 0.4.0](#what-changes-in-040).
+This guide covers **900API 0.4.0**. [Download the release](https://github.com/900Labs/900API/releases/tag/v0.4.0) or see [what changed since 0.3.0](#what-changes-in-040).
 
 - Send REST requests with query parameters, headers, authentication, JSON, raw text, multipart fields and files, binary uploads, and URL-encoded forms
 - Organize requests in collections and nested folders
@@ -43,7 +43,7 @@ You can cancel a slow REST request, recover your work after a restart, or move s
 
 Download the latest published build for your operating system from [GitHub Releases](https://github.com/900Labs/900API/releases/latest). Release packages cover macOS arm64 and Intel DMGs, Linux AppImage, Debian, and RPM, plus Windows MSI and setup packages. Each completed release includes `SHA256SUMS.txt`.
 
-When the release includes a Windows x64 `-offline-setup.exe`, choose it to install on a computer that cannot download Microsoft Edge WebView2. Download it once on a connected computer and copy it to the target computer. Choose the smaller setup EXE or MSI for a connected machine or one that already has WebView2.
+On Windows x64, choose the installer ending in `-offline-setup.exe` if the computer cannot download Microsoft Edge WebView2. Download it once on a connected computer and copy it to the target computer. Choose the smaller setup EXE or MSI for a connected machine or one that already has WebView2.
 
 Before publishing a new release, the workflow checks the expected packages and verifies the draft download against its generated checksums. Current-version macOS app archives may also be included. It also tests the assembled Windows offline setup on a fresh hosted machine. Upgrades and other platforms have separate smoke tests.
 
