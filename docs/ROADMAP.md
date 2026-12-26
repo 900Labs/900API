@@ -29,7 +29,7 @@ This roadmap describes product direction, not a delivery promise. New work must 
 
 ## In development for 0.4.1
 
-- A language selector that fits the minimum 900 × 600 window and a keyboard-accessible save dialog
+- A language selector that fits the minimum 900 × 600 window and a keyboard-accessible save dialog that follows the active REST tab
 - Six-language coverage for the first offline request, main REST controls, collection tree, workspace menus and privacy settings
 - An offline request preview, a shortcut to privacy settings and clearer keyboard focus
 - [Installation guidance](INSTALL.md) for connected and offline computers, including download sizes and checksum verification

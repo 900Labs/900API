@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The language menu stays visible and clickable in compact windows. Escape returns focus to the language button.
 - The save dialog, validation and suggested offline names use the selected language. Cancelling a rename leaves the editor unchanged.
+- Leaving REST or switching request tabs while the collection list loads cancels the pending Save dialog. A late reply can no longer block the new view.
+- Updating a saved request keeps it in its existing collection. The Update dialog no longer offers to create or choose a destination that it cannot use.
 
 ### Changed
 

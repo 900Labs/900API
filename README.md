@@ -35,7 +35,7 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 
 ### In development for 0.4.1
 
-Use the globe at the bottom of the sidebar to select English, Spanish, French, German, Japanese or Simplified Chinese. You can try the local example, save it to a collection and review shared-computer settings in your language. Your saved names stay as you entered them. Some advanced tools and technical errors still appear in English.
+Use the globe at the bottom of the sidebar to select English, Spanish, French, German, Japanese or Simplified Chinese. You can try the local example, save it to a collection and review shared-computer settings in your language. Your saved names stay as you entered them. Updating a saved request keeps it in its collection. To move it, drag the request onto another collection in **Collections**. Some advanced tools and technical errors still appear in English.
 
 ### What changes in 0.4.0
 

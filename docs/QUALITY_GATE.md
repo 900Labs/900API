@@ -23,7 +23,7 @@ The repository pins Rust 1.97.0, Rustfmt, and Clippy in `rust-toolchain.toml`. T
 
 ## Language and save checks
 
-`npm test` checks the message catalogs for complete language coverage, matching placeholders and missing literal keys. To exercise the production UI on a Mac or Linux machine with the browser prerequisites installed, use a temporary Playwright installation. The setup downloads the browsers once. Run the following from the repository root.
+`npm test` checks the message catalogs for complete language coverage, matching placeholders and missing literal keys. CI also runs the production UI checks in Chromium and WebKit after the local gate. To exercise the production UI on a Mac or Linux machine with the browser prerequisites installed, use a temporary Playwright installation. The setup downloads the browsers once. Run the following from the repository root.
 
 ```bash
 npm ci
@@ -34,9 +34,13 @@ npm install --prefix "$browser_dir" --no-save playwright@1.61.1
 NODE_PATH="$browser_dir/node_modules" node scripts/check-usability.cjs
 ```
 
-The check loads local build files, blocks external requests and simulates desktop commands. It tests both rendering engines at widths of 900, 1024, 1279 and 1280 pixels. At 900 × 600 it checks language persistence, privacy navigation, Send, Cancel, blank names and Save in all six languages. It also checks that changing language preserves the saved name.
+The check loads local build files, blocks external requests and simulates desktop commands. It tests both rendering engines at widths of 900, 1024, 1279 and 1280 pixels. At 900 × 600 it checks language persistence, privacy navigation, Send, Cancel, blank names and Save in all six languages. It also checks that Update preserves the saved request ID, offers no new destination and keeps the renamed request visible across language changes.
+
+The test holds a collection lookup while leaving REST or switching tabs. Returning before the reply must still discard it. Late errors must stay out of the new view. A fresh keyboard Save from Settings must open a visible REST dialog.
 
 In an isolated desktop profile, choose a non-English language and follow the [offline example](INSTALL.md#try-and-save-a-local-request). Verify a local 200 response, a localized save dialog and the suggested names. Cancel an edit, reopen the dialog and confirm the original name remains. Save, quit, reopen the collection and send again. Check that the selected language and saved names survive restart.
+
+To check an update, clear the saved request name in the editor and select **Save**. Confirm that the dialog explains where to move a request and has no collection picker or new collection field. Rename the request, select **Update**, then quit and reopen. Check that the original collection contains one renamed request, that no extra collection appeared and that the request still sends.
 
 ## Dependency Review
 

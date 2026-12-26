@@ -54,6 +54,8 @@ These steps use the English labels. In the 0.4.1 source build you can use the gl
 3. Select **Save**, choose or create a collection, and confirm the save.
 4. Quit and reopen 900API. Expand the collection and open the saved request. Select **Send** to try it again.
 
+In 0.4.1, if you switch tools or request tabs before the Save dialog opens, return to the request and select **Save** again. Updating a saved request keeps it in its current collection. To move it, open **Collections** and drag the request onto the destination collection.
+
 ## Upgrade
 
 Save important work before quitting the old version. Install the new package for your platform and open it under the same operating-system account. Check your collections and selected environment before sending requests. For an extra copy of saved work, use the [workspace backup instructions](../README.md#back-up-or-move-your-workspace). Keep the backup private because it contains environment values and may contain credentials.
