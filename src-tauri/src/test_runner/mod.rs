@@ -120,14 +120,15 @@ impl TestRequest {
             other => return Err(format!("Unsupported request body type: {other}")),
         };
 
+        let mut resolver = crate::http::variables::Resolver::new(env_vars);
         Ok(RequestConfig {
             method,
-            url: crate::http::variables::resolve_variables(&self.url, env_vars),
-            headers: crate::http::variables::resolve_key_values(&self.headers, env_vars),
-            params: crate::http::variables::resolve_key_values(&self.params, env_vars),
+            url: resolver.resolve(&self.url)?,
+            headers: resolver.key_values(&self.headers)?,
+            params: resolver.key_values(&self.params)?,
             body_type,
-            body: crate::http::variables::resolve_variables(&self.body, env_vars),
-            auth: crate::http::variables::resolve_auth_config(&self.auth, env_vars),
+            body: resolver.resolve(&self.body)?,
+            auth: resolver.auth(&self.auth)?,
             settings: Default::default(),
         })
     }
@@ -380,7 +381,7 @@ fn check_assertion(assertion: &Assertion, actual: &str) -> Result<bool, String> 
                 format!(
                     "Cannot compare: '{}' is not a number",
                     if actual.len() > 50 {
-                        format!("{}...", &actual[..50])
+                        format!("{}...", actual.chars().take(50).collect::<String>())
                     } else {
                         actual.to_string()
                     }
@@ -399,7 +400,7 @@ fn check_assertion(assertion: &Assertion, actual: &str) -> Result<bool, String> 
                 format!(
                     "Cannot compare: '{}' is not a number",
                     if actual.len() > 50 {
-                        format!("{}...", &actual[..50])
+                        format!("{}...", actual.chars().take(50).collect::<String>())
                     } else {
                         actual.to_string()
                     }
@@ -435,6 +436,24 @@ fn format_operator(operator: &AssertionOperator) -> &'static str {
 mod tests {
     use super::*;
     use crate::models::{AuthConfig, AuthType, EnvironmentVariable};
+
+    #[test]
+    fn numeric_error_preview_handles_utf8_boundaries() {
+        let assertion = Assertion {
+            id: "utf8".into(),
+            assertion_type: AssertionType::Status,
+            target: "".into(),
+            operator: AssertionOperator::GreaterThan,
+            expected: "2".into(),
+        };
+        let error = check_assertion(&assertion, &format!("{}é", "x".repeat(49))).unwrap_err();
+        assert!(error.contains('é'));
+        let assertion = Assertion {
+            operator: AssertionOperator::LessThan,
+            ..assertion
+        };
+        assert!(check_assertion(&assertion, &format!("{}é", "x".repeat(49))).is_err());
+    }
 
     #[test]
     fn test_extract_json_path_simple() {

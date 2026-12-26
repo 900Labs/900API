@@ -126,4 +126,30 @@ describe('shared computer session', () => {
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('unavailable') } })
     expect(privacy.isPrivateSession()).toBe(true)
   })
+
+  it('redacts persisted test credentials without changing live values or variable references', async () => {
+    const { sanitizeSuiteSnapshot } = await import('./privacy')
+    const suite = { request: { url: 'https://user:password@example.com/?token=literal&safe=yes',
+      headers: [{ key: 'Authorization', value: 'Bearer literal', enabled: true }, { key: 'X-Api-Key', value: '{{key}}', enabled: true }],
+      params: [{ key: 'password', value: 'secret', enabled: true }],
+      auth: { auth_type: 'basic', username: 'alice', password: 'secret', api_key_name: 'X-Key' } } }
+    const result = JSON.parse(sanitizeSuiteSnapshot(JSON.stringify([suite])))[0].request
+    expect(result.url).toBe('https://example.com/?token=&safe=yes')
+    expect(result.headers[0].value).toBe('')
+    expect(result.headers[1].value).toBe('{{key}}')
+    expect(result.params[0].value).toBe('')
+    expect(result.auth).toEqual({ auth_type: 'basic', username: '', password: '', api_key_name: 'X-Key' })
+    expect(suite.request.auth.password).toBe('secret')
+  })
+
+  it('notifies subscribers immediately when a reset fails', async () => {
+    const { privateSession, resetPrivateSession } = await import('./privacy')
+    const states: boolean[] = []
+    const unsubscribe = privateSession.subscribe((value) => states.push(value))
+    invoke.mockRejectedValue(new Error('failed'))
+    await expect(resetPrivateSession(true, false)).rejects.toThrow()
+    expect(states).toEqual([false, true])
+    unsubscribe()
+  })
+
 })

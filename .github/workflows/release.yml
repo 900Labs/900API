@@ -173,6 +173,10 @@ jobs:
             fi
           done < artifact-paths.txt
       # A dispatch can run this workflow against an older tag without the overlay.
+      - name: Verify Microsoft WebView2 before bundling
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: ./scripts/verify-webview2.ps1 -Prepare
       - name: Build and stage offline Windows installer
         if: matrix.platform == 'windows-latest' && hashFiles('src-tauri/tauri.offline.conf.json') != ''
         shell: bash
@@ -205,6 +209,12 @@ jobs:
           fi
           cp -n "$generated" "$offline"
           test -s "$offline"
+      - name: Verify the runtime embedded in the offline setup
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          ./scripts/verify-webview2.ps1 -Installer "release-packages/900API_${version}_x64-offline-setup.exe" -ExpectedHash $env:WEBVIEW2_SHA256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: packages-${{ matrix.target }}
@@ -237,6 +247,10 @@ jobs:
           git fetch --force --no-tags origin "${tag_ref}:${tag_ref}"
           test "$(git rev-parse --verify "${tag_ref}^{commit}")" = "${RELEASE_SHA}"
           test "$(git rev-parse HEAD)" = "${RELEASE_SHA}"
+          if [[ -n "$(find staged ! -type d ! -type f -print -quit)" ]]; then
+            echo "Unexpected special file in packages" >&2
+            exit 1
+          fi
           mkdir release-assets
           while IFS= read -r -d '' file; do
             name="$(basename "$file")"
@@ -245,14 +259,41 @@ jobs:
           done < <(find staged -type f -print0)
           node scripts/validate-release-assets.mjs release-assets "${RELEASE_TAG}"
           (cd release-assets && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          node scripts/validate-release-assets.mjs release-assets "${RELEASE_TAG}" --require-checksums
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: assembled-release
           path: release-assets/*
           if-no-files-found: error
 
-  publish:
+  offline:
     needs: [quality, assemble]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ needs.quality.outputs.release_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          name: assembled-release
+          path: package
+      - name: Verify the assembled installer and offline persistence
+        shell: pwsh
+        run: |
+          node scripts/validate-release-assets.mjs package $env:RELEASE_TAG --require-checksums
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid release manifest' }
+          $version = $env:RELEASE_TAG.Substring(1)
+          $name = "900API_${version}_x64-offline-setup.exe"
+          $entry = @(Get-Content package/SHA256SUMS.txt | Where-Object { $_.EndsWith("  $name") })
+          if ($entry.Count -ne 1) { throw 'Missing offline installer checksum' }
+          ./scripts/verify-windows-offline.ps1 -ExpectedHash $entry[0].Substring(0, 64)
+
+  publish:
+    needs: [quality, assemble, offline]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -281,7 +322,7 @@ jobs:
             test "$(git rev-parse HEAD)" = "${RELEASE_SHA}"
           }
           check_tag
-          node scripts/validate-release-assets.mjs release-assets "${RELEASE_TAG}"
+          node scripts/validate-release-assets.mjs release-assets "${RELEASE_TAG}" --require-checksums
           (cd release-assets && sha256sum -c SHA256SUMS.txt)
           # Listing releases must succeed; an API error is never treated as absence.
           gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | [.tag_name, (.draft | tostring)] | @tsv' > releases.tsv
@@ -305,7 +346,7 @@ jobs:
           gh release upload "$RELEASE_TAG" release-assets/*
           mkdir downloaded
           gh release download "$RELEASE_TAG" --dir downloaded
-          node scripts/validate-release-assets.mjs downloaded "$RELEASE_TAG"
+          node scripts/validate-release-assets.mjs downloaded "$RELEASE_TAG" --require-checksums
           cmp <(cd release-assets && printf '%s\n' *) <(cd downloaded && printf '%s\n' *)
           cmp release-assets/SHA256SUMS.txt downloaded/SHA256SUMS.txt
           (cd downloaded && sha256sum -c SHA256SUMS.txt)

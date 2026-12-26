@@ -73,7 +73,7 @@ The validator requires exactly one nonempty canonical file for each package type
 - `900API_<version>_x64-setup.exe`
 - `900API_<version>_x64-offline-setup.exe`
 
-The package set may also contain nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives. The workflow generates `SHA256SUMS.txt` after assembly. A separate publish job verifies the completed draft and its checksums before making it public. Every stale, duplicate, differently named, or unexpected package fails validation. Use the [platform smoke tests](PUBLIC_RELEASE.md#install-and-upgrade-smoke-test) to verify installation, offline setup, and upgrades.
+The package set may also contain nonempty `900API_<version>_aarch64.app.tar.gz` and `900API_<version>_x64.app.tar.gz` archives. The workflow generates `SHA256SUMS.txt` after assembly. Publication requires a matching Microsoft-signed WebView2 runtime, a successful offline installation of the assembled Windows setup and exact manifest validation before and after draft upload. Every stale, duplicate, differently named, or unexpected package fails validation. Use the [platform smoke tests](PUBLIC_RELEASE.md#install-and-upgrade-smoke-test) to verify installation, offline setup, and upgrades.
 
 ## Desktop recovery and migration checks
 
@@ -101,8 +101,12 @@ Use a disposable profile. Use loopback endpoints for every send.
 2. With **No environment** selected, open Environments and save the automatically displayed values. Verify that REST still shows **No environment** after restarting. Change the selection during a delayed save and check that the latest choice wins.
 3. Enter a recoverable draft, fill the disposable WebView store to quota and enable shared mode. Check that the native reset runs and a restart cannot restore the draft. Simulate an unavailable store and check the warning and native cleanup.
 4. Delay a replacement file read. Try Send by button, shortcut, Enter and menu. No send should start. Cancel to keep the previous file, then replace it successfully and verify the next send uses the new bytes.
-5. Import incomplete Bearer, Basic and API key settings alongside a valid variable reference and a No Auth override. Check the named warnings and ensure they contain no credential values.
-6. Send a multipart file and text field through same-origin 307 and 308 redirects. Compare method, boundary, length and exact bytes at both endpoints. Disable redirects and repeat. Also redirect to another origin. Neither case may reach the second endpoint.
+5. Enter synthetic credentials, including a custom API key. Verify live values remain usable. Inspect draft, test and history copies. Fail a regular autosave, reload and verify that stale content does not return. Restore write access and check a subsequent save.
+6. Start a mock server, WebSocket and SSE connection. Clear the session during active traffic and pending starts. Verify disconnection, immediate port reuse and refusal of old starts.
+7. Cancel a native export, decline Git folder trust and try an existing backup name. Check that existing files are intact. Approve a dedicated test repository and reimport a second export. Restart and confirm a saved path requires approval again.
+8. Check Unicode assertion failures, excessive variable expansion, oversized CLI replies and unfinished SSE events. Check both memory limits and successful multipart replay. Restore extreme sort positions, then create and move records.
+9. Import incomplete Bearer, Basic and API key settings alongside a valid variable reference and a No Auth override. Check the named warnings and ensure they contain no credential values.
+10. Send a multipart file and text field through same-origin 307 and 308 redirects. Compare method, boundary, length and exact bytes at both endpoints. Disable redirects and repeat. Also redirect to another origin. Neither case may reach the second endpoint.
 
 ## Review Standard
 

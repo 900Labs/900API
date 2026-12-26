@@ -63,10 +63,15 @@ while IFS= read -r email; do
   exit 1
 done <<< "$EMAILS"
 
-scan_pattern "possible hardcoded credential found" \
-  '(?i)(api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[\x22\x27][^\x22\x27]{12,}[\x22\x27]'
+credential_matches=$(scan_matches '(?i:(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|password|passwd|credential|private[_-]?key)[\x22\x27]?\s*[:=]\s*[\x22\x27][^\x22\x27\r\n]{12,}[\x22\x27]|[\x22\x27](?:token|secret)[\x22\x27]\s*:\s*[\x22\x27][^\x22\x27\r\n]{12,}[\x22\x27])|^[ \t]*(?:export[ \t]+)?(?:API[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|AUTH[_-]?TOKEN|CLIENT[_-]?SECRET|SECRET[_-]?KEY|PASSWORD|PASSWD|CREDENTIAL)[ \t]*=[ \t]*[A-Za-z0-9_+./-]{12,}') || { echo "FAIL: scanner error: credential" >&2; exit 1; }
+if [[ -n "$credential_matches" ]]; then
+  status=0
+  remaining=$(printf '%s\n' "$credential_matches" | rg --no-config -v -e '[:=]\s*[\x22\x27]\{\{[^{}]+\}\}[\x22\x27]$' 2>/dev/null) || status=$?
+  [[ $status -eq 0 || $status -eq 1 ]] || { echo "FAIL: scanner error: credential filter" >&2; exit 1; }
+  if [[ -n "$remaining" ]]; then echo "FAIL: possible hardcoded credential found"; exit 1; fi
+fi
 scan_pattern "telemetry dependency or endpoint found" \
   '(?i)post''hog|amp''litude|mix''panel|seg''ment\.com|sentry_''sdk|sentry-''browser'
-scan_pattern "em dash found in public documentation or GitHub template" $'\u2014'
+scan_pattern "em dash found in public documentation or GitHub template" $'\342\200\224'
 
 echo "900API public release privacy gate passed"

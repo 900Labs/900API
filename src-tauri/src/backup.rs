@@ -1,55 +1,172 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::path::Path;
+use std::io::{self, Write};
+use std::sync::{atomic::Ordering, Mutex};
+use std::time::{Duration, Instant};
 
-use crate::commands::{validate_user_file_path, with_db};
+use tauri::Manager;
+
+use crate::commands::with_db;
 use crate::db::backup::{BackupCounts, WorkspaceBackup, MAX_BACKUP_BYTES, SIZE_ERROR};
-use crate::AppState;
+use crate::{user_files, AppState};
+
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Default)]
+pub(crate) struct PendingRestore(Mutex<Option<RestoreSelection>>);
+
+struct RestoreSelection {
+    token: String,
+    window: String,
+    expires_at: Instant,
+    generation: u64,
+    backup: WorkspaceBackup,
+}
+
+impl PendingRestore {
+    pub(crate) fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+    }
+
+    fn set(&self, selection: RestoreSelection) {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = Some(selection);
+    }
+
+    fn discard(&self, token: &str, window: &str) {
+        let mut pending = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if pending
+            .as_ref()
+            .is_some_and(|entry| entry.token == token && entry.window == window)
+        {
+            pending.take();
+        }
+    }
+
+    fn take(&self, token: &str, window: &str, generation: u64) -> Result<WorkspaceBackup, String> {
+        let mut pending = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if pending.as_ref().is_some_and(|entry| {
+            entry.token == token
+                && entry.window == window
+                && entry.generation == generation
+                && entry.expires_at > Instant::now()
+        }) {
+            return Ok(pending
+                .take()
+                .expect("restore selection was verified")
+                .backup);
+        }
+        Err("The backup selection expired or was already used. Select the backup again.".into())
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct SavedBackup {
+    #[serde(flatten)]
+    counts: BackupCounts,
+    path: String,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ChosenBackup {
+    token: String,
+    path: String,
+}
 
 #[tauri::command]
 pub(crate) async fn export_workspace_backup(
     state: tauri::State<'_, AppState>,
-    path: String,
-) -> Result<BackupCounts, String> {
-    let target = validate_user_file_path(&path)?;
+    window: tauri::WebviewWindow,
+) -> Result<Option<SavedBackup>, String> {
+    let Some(path) = user_files::choose_save(
+        &window,
+        "Save workspace backup",
+        &["json"],
+        "900api-backup.json",
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
     let backup = with_db(&state, |db| db.workspace_backup())?;
     let counts = backup.counts();
-    tokio::task::spawn_blocking(move || write_backup(&target, &backup))
+    let path = tokio::task::spawn_blocking(move || write_backup(&path, &backup))
         .await
         .map_err(|error| format!("Backup export task failed: {error}"))??;
-    Ok(counts)
+    Ok(Some(SavedBackup { counts, path }))
+}
+
+#[tauri::command]
+pub(crate) async fn choose_workspace_backup(
+    state: tauri::State<'_, AppState>,
+    window: tauri::WebviewWindow,
+) -> Result<Option<ChosenBackup>, String> {
+    let generation = state.history_generation.load(Ordering::Acquire);
+    let Some(path) =
+        user_files::choose_open(&window, "Choose workspace backup to restore", &["json"]).await?
+    else {
+        return Ok(None);
+    };
+    let display = path.path().to_string_lossy().into_owned();
+    let backup = tokio::task::spawn_blocking(move || read_backup(&path))
+        .await
+        .map_err(|error| format!("Backup restore task failed: {error}"))??;
+    let token = uuid::Uuid::new_v4().to_string();
+    let window_label = window.label().to_owned();
+    {
+        let _guard = state.db.lock().unwrap_or_else(|error| error.into_inner());
+        if state.history_generation.load(Ordering::Acquire) != generation {
+            return Err("The session was reset. Select the backup again.".into());
+        }
+        state.pending_backup_restore.set(RestoreSelection {
+            token: token.clone(),
+            window: window_label.clone(),
+            expires_at: Instant::now() + RESTORE_TIMEOUT,
+            generation,
+            backup,
+        });
+    }
+    let app = window.app_handle().clone();
+    let expiring_token = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(RESTORE_TIMEOUT).await;
+        app.state::<AppState>()
+            .pending_backup_restore
+            .discard(&expiring_token, &window_label);
+    });
+    Ok(Some(ChosenBackup {
+        token,
+        path: display,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn discard_workspace_backup(
+    state: tauri::State<'_, AppState>,
+    window: tauri::WebviewWindow,
+    token: String,
+) {
+    state.pending_backup_restore.discard(&token, window.label());
 }
 
 #[tauri::command]
 pub(crate) async fn restore_workspace_backup(
     state: tauri::State<'_, AppState>,
-    path: String,
+    window: tauri::WebviewWindow,
+    token: String,
 ) -> Result<BackupCounts, String> {
-    let source = validate_user_file_path(&path)?;
-    let backup = tokio::task::spawn_blocking(move || read_backup(&source))
-        .await
-        .map_err(|error| format!("Backup restore task failed: {error}"))??;
-    with_db(&state, |db| db.restore_workspace_copies(&backup))
+    let guard = state.db.lock().unwrap_or_else(|error| error.into_inner());
+    let db = guard.as_ref().ok_or("Database not initialized")?;
+    let generation = state.history_generation.load(Ordering::Acquire);
+    let backup = state
+        .pending_backup_restore
+        .take(&token, window.label(), generation)?;
+    db.restore_workspace_copies(&backup)
+        .map_err(|error| error.to_string())
 }
 
-fn read_backup(path: &Path) -> Result<WorkspaceBackup, String> {
-    let metadata =
-        fs::symlink_metadata(path).map_err(|error| format!("Could not open backup: {error}"))?;
-    if !metadata.is_file() {
-        return Err("Workspace backup must be a regular file".into());
-    }
-    if metadata.len() > MAX_BACKUP_BYTES {
-        return Err(SIZE_ERROR.into());
-    }
-    let file = File::open(path).map_err(|error| format!("Could not open backup: {error}"))?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BACKUP_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("Could not read backup: {error}"))?;
-    if bytes.len() as u64 > MAX_BACKUP_BYTES {
-        return Err(SIZE_ERROR.into());
-    }
-
+fn read_backup(selection: &user_files::Selection) -> Result<WorkspaceBackup, String> {
+    let bytes = selection.read(MAX_BACKUP_BYTES, SIZE_ERROR)?;
     let backup: WorkspaceBackup = serde_json::from_slice(&bytes).map_err(|error| {
         format!(
             "Invalid workspace backup JSON at line {}, column {}",
@@ -61,51 +178,18 @@ fn read_backup(path: &Path) -> Result<WorkspaceBackup, String> {
     Ok(backup)
 }
 
-fn write_backup(path: &Path, backup: &WorkspaceBackup) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => {
-            read_backup(path).map_err(|_| {
-                "Choose a new file name or select a valid 900API workspace backup to replace"
-                    .to_string()
-            })?;
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("Could not inspect the backup destination: {error}")),
-    }
-
-    let temporary = path.with_file_name(format!(".900api-backup-{}.tmp", uuid::Uuid::new_v4()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-
-    let file = options
-        .open(&temporary)
-        .map_err(|error| format!("Could not create backup: {error}"))?;
-    let result = (|| {
+fn write_backup(
+    selection: &user_files::Selection,
+    backup: &WorkspaceBackup,
+) -> Result<String, String> {
+    selection.publish(|file| {
         let mut writer = SizeLimitedWriter {
-            inner: io::BufWriter::new(file),
+            inner: file,
             remaining: MAX_BACKUP_BYTES,
         };
         serde_json::to_writer(&mut writer, backup)
-            .map_err(|error| format!("Could not write backup: {error}"))?;
-        let file = writer
-            .inner
-            .into_inner()
-            .map_err(|error| format!("Could not flush backup: {error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("Could not sync backup: {error}"))?;
-        drop(file);
-        fs::rename(&temporary, path).map_err(|error| format!("Could not save backup: {error}"))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+            .map_err(|error| format!("Could not write backup: {error}"))
+    })
 }
 
 struct SizeLimitedWriter<W> {
@@ -132,7 +216,8 @@ impl<W: Write> Write for SizeLimitedWriter<W> {
 mod tests {
     use super::*;
     use crate::db::Database;
-    use std::path::PathBuf;
+    use std::fs::{self, File};
+    use std::path::{Path, PathBuf};
 
     struct TestDirectory(PathBuf);
 
@@ -149,6 +234,33 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn restore_token_is_bound_to_window_epoch_and_one_use() {
+        let pending = PendingRestore::default();
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let stage = |expires_at| {
+            pending.set(RestoreSelection {
+                token: "chosen".into(),
+                window: "main".into(),
+                expires_at,
+                generation: 1,
+                backup: db.workspace_backup().unwrap(),
+            })
+        };
+        stage(Instant::now() + RESTORE_TIMEOUT);
+        assert!(pending.take("fabricated", "main", 1).is_err());
+        assert!(pending.take("chosen", "other", 1).is_err());
+        assert!(pending.take("chosen", "main", 2).is_err());
+        assert!(pending.take("chosen", "main", 1).is_ok());
+        assert!(pending.take("chosen", "main", 1).is_err());
+
+        stage(Instant::now());
+        assert!(pending.take("chosen", "main", 1).is_err());
+        stage(Instant::now() + RESTORE_TIMEOUT);
+        pending.clear();
+        assert!(pending.take("chosen", "main", 1).is_err());
     }
 
     #[test]
@@ -192,9 +304,10 @@ mod tests {
             .add_history("GET", "https://history.invalid", 200, 1, 1)
             .unwrap();
         let backup = source.workspace_backup().unwrap();
-        write_backup(&path, &backup).unwrap();
-        write_backup(&path, &backup).unwrap();
-        let backup = read_backup(&path).unwrap();
+        let selected = user_files::selection_in(&path, &directory.0).unwrap();
+        write_backup(&selected, &backup).unwrap();
+        assert!(write_backup(&selected, &backup).is_err());
+        let backup = read_backup(&selected).unwrap();
 
         let destination = Database::open(Path::new(":memory:")).unwrap();
         let existing_root = destination
@@ -308,20 +421,31 @@ mod tests {
         let backup = source.workspace_backup().unwrap();
 
         fs::write(&path, b"unrelated file").unwrap();
-        assert!(read_backup(&path).is_err());
-        assert!(write_backup(&path, &backup).is_err());
+        assert!(
+            read_backup(&user_files::selection_in(&path, path.parent().unwrap()).unwrap()).is_err()
+        );
+        assert!(write_backup(
+            &user_files::selection_in(&path, path.parent().unwrap()).unwrap(),
+            &backup
+        )
+        .is_err());
         assert_eq!(fs::read(&path).unwrap(), b"unrelated file");
 
         let mut future = serde_json::to_value(&backup).unwrap();
         future["version"] = serde_json::json!(999);
         fs::write(&path, serde_json::to_vec(&future).unwrap()).unwrap();
-        let error = read_backup(&path).unwrap_err();
+        let error = read_backup(&user_files::selection_in(&path, path.parent().unwrap()).unwrap())
+            .unwrap_err();
         assert!(error.contains("unsupported format or version"));
 
         let file = File::create(&path).unwrap();
         file.set_len(MAX_BACKUP_BYTES + 1).unwrap();
         drop(file);
-        assert_eq!(read_backup(&path).unwrap_err(), SIZE_ERROR);
+        assert_eq!(
+            read_backup(&user_files::selection_in(&path, path.parent().unwrap()).unwrap())
+                .unwrap_err(),
+            SIZE_ERROR
+        );
 
         let mut writer = SizeLimitedWriter {
             inner: Vec::new(),

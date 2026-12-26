@@ -189,3 +189,88 @@ fn invalid_request_configuration_returns_exit_two() {
     assert!(String::from_utf8_lossy(&output.stderr)
         .contains("Invalid request configuration for 'Invalid URL'"));
 }
+
+#[test]
+fn oversized_variable_expansion_fails_before_network() {
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+        Err(error) => panic!("Could not start loopback test server: {error}"),
+    };
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let collection = serde_json::json!({"name":"budget", "requests":[{
+        "name":"oversized", "method":"POST", "url":format!("http://{address}/"),
+        "body_type":"raw", "body":"{{large}}".repeat(34_000)
+    }]});
+    let path = temp_collection_path("expansion-budget");
+    let env_path = temp_collection_path("expansion-env");
+    std::fs::write(&path, serde_json::to_vec(&collection).unwrap()).unwrap();
+    std::fs::write(
+        &env_path,
+        serde_json::to_vec(&serde_json::json!([
+            {"key":"large", "value":"x".repeat(1024), "enabled":true}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_900api"))
+        .args([
+            "run",
+            path.to_str().unwrap(),
+            "--environment",
+            env_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(env_path).unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Variable expansion exceeds"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn oversized_response_fails_without_reading_unbounded_body() {
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+        Err(error) => panic!("Could not start loopback test server: {error}"),
+    };
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0_u8; 2048];
+        let _ = stream.read(&mut buffer);
+        let total = 50 * 1024 * 1024 + 1;
+        let header =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
+        stream.write_all(header.as_bytes()).unwrap();
+        let block = [b'x'; 65536];
+        let mut remaining = total;
+        while remaining > 0 {
+            let count = remaining.min(block.len());
+            if stream.write_all(&block[..count]).is_err() {
+                break;
+            }
+            remaining -= count;
+        }
+    });
+    let collection = serde_json::json!({"name":"response budget", "requests":[{
+        "name":"oversized", "method":"GET", "url":format!("http://{address}/")
+    }]});
+    let path = temp_collection_path("response-budget");
+    std::fs::write(&path, serde_json::to_vec(&collection).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_900api"))
+        .args(["run", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout)
+        .contains("Response body exceeds the 50 MiB decoded limit"));
+}

@@ -28,6 +28,6 @@ Avoid sending real customer data, production credentials, or unrelated personal 
 - HTTPS certificate verification is enabled by default but can be disabled per request.
 - Generated HTML documentation escapes user-controlled content.
 - Portable collection files can contain credentials if users save literal values. They are not encrypted secret containers.
-- Git commands run in the sync directory selected by the user and can contact remotes configured in that repository.
+- Git Sync requires directory selection and trust confirmation each app session. Git can use configured hooks, helpers and remotes, so review the repository and Git configuration before trusting it.
 
 See [Threat Model](docs/THREAT_MODEL.md) and [Privacy Model](docs/PRIVACY_MODEL.md) for more detail.

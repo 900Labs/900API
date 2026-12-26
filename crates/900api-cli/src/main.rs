@@ -173,7 +173,9 @@ async fn run_collection(
     };
 
     for request in &collection.requests {
-        if let Err(error) = validate_request_config(request, &env_vars) {
+        if let Err(error) = check_expansion_budget(request, &env_vars)
+            .and_then(|()| validate_request_config(request, &env_vars))
+        {
             eprintln!(
                 "Invalid request configuration for '{}': {}",
                 request.name, error
@@ -527,7 +529,7 @@ async fn execute_request(
     }
 
     let start = std::time::Instant::now();
-    let response = match request.send().await {
+    let mut response = match request.send().await {
         Ok(r) => r,
         Err(e) => {
             return failed_result(req, 0, start.elapsed().as_millis() as u64, e.to_string());
@@ -546,17 +548,33 @@ async fn execute_request(
             )
         })
         .collect::<std::collections::HashMap<_, _>>();
-    let body = match response.text().await {
-        Ok(body) => body,
-        Err(error) => {
-            return failed_result(
-                req,
-                status,
-                elapsed.as_millis() as u64,
-                format!("Could not read response body: {error}"),
-            )
+    const MAX_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(bytes.len()) {
+                    return failed_result(
+                        req,
+                        status,
+                        elapsed.as_millis() as u64,
+                        "Response body exceeds the 50 MiB decoded limit".to_string(),
+                    );
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(error) => {
+                return failed_result(
+                    req,
+                    status,
+                    elapsed.as_millis() as u64,
+                    format!("Could not read response body: {error}"),
+                )
+            }
         }
-    };
+    }
+    let body = String::from_utf8_lossy(&bytes).into_owned();
     let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_string());
 
     let mut errors = Vec::new();
@@ -836,6 +854,82 @@ fn method_class(method: &str) -> &'static str {
     }
 }
 
+// Preflight every substituted field before any request in the collection is sent.
+// This preserves the CLI's ordered, one-pass-per-variable replacement semantics.
+fn check_expansion_budget(
+    request: &RequestItem,
+    vars: &[EnvironmentVariableFile],
+) -> Result<(), String> {
+    const MAX_OUTPUT: usize = 32 * 1024 * 1024;
+    const MAX_WORK: usize = 160 * 1024 * 1024;
+    const ERROR: &str = "Variable expansion exceeds the request byte or work limit";
+    let mut total = 0usize;
+    let mut work = 0usize;
+    let mut check = |input: &str| -> Result<(), String> {
+        if input.len() > MAX_OUTPUT {
+            return Err(ERROR.into());
+        }
+        let mut result = input.to_owned();
+        for var in vars.iter().filter(|v| v.enabled) {
+            work = work
+                .checked_add(result.len())
+                .and_then(|n| n.checked_add(var.key.len()))
+                .and_then(|n| n.checked_add(4))
+                .filter(|&n| n <= MAX_WORK)
+                .ok_or_else(|| ERROR.to_string())?;
+            if var.key.len() > MAX_OUTPUT {
+                return Err(ERROR.into());
+            }
+            let pattern = format!("{{{{{}}}}}", var.key);
+            let matches = result.matches(&pattern).count();
+            let next_len = result
+                .len()
+                .checked_sub(matches.saturating_mul(pattern.len()))
+                .and_then(|n| {
+                    matches
+                        .checked_mul(var.value.len())
+                        .and_then(|extra| n.checked_add(extra))
+                })
+                .filter(|&n| n <= MAX_OUTPUT)
+                .ok_or_else(|| ERROR.to_string())?;
+            if matches > 0 {
+                let mut next = String::with_capacity(next_len);
+                let mut parts = result.split(&pattern);
+                if let Some(first) = parts.next() {
+                    next.push_str(first);
+                }
+                for part in parts {
+                    next.push_str(&var.value);
+                    next.push_str(part);
+                }
+                result = next;
+            }
+        }
+        total = total
+            .checked_add(result.len())
+            .filter(|&n| n <= MAX_OUTPUT)
+            .ok_or_else(|| ERROR.to_string())?;
+        Ok(())
+    };
+    check(&request.url)?;
+    for row in request
+        .headers
+        .iter()
+        .chain(&request.params)
+        .filter(|row| row.enabled && !row.key.is_empty())
+    {
+        check(&row.key)?;
+        check(&row.value)?;
+    }
+    check(&request.body)?;
+    if let Some(auth) = request.auth_config.as_object() {
+        for value in auth.values().filter_map(serde_json::Value::as_str) {
+            check(value)?;
+        }
+    }
+    Ok(())
+}
+
 fn resolve_variables(input: &str, vars: &[EnvironmentVariableFile]) -> String {
     let mut result = input.to_string();
     for var in vars.iter().filter(|v| v.enabled) {
@@ -1011,6 +1105,58 @@ fn generate_html_docs(collection: &CollectionFile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expansion_budget_rejects_amplification_and_preserves_order() {
+        let mut request: RequestItem = serde_json::from_value(serde_json::json!({
+            "name": "budget", "method": "POST", "url": "https://example.test/",
+            "body_type": "raw", "body": "{{large}}".repeat(34_000)
+        }))
+        .unwrap();
+        let vars = vec![EnvironmentVariableFile {
+            key: "large".into(),
+            value: "x".repeat(1024),
+            enabled: true,
+        }];
+        assert!(check_expansion_budget(&request, &vars)
+            .unwrap_err()
+            .contains("Variable expansion exceeds"));
+        request.body = "{{a}}".into();
+        let ordered = vec![
+            EnvironmentVariableFile {
+                key: "a".into(),
+                value: "{{b}}".into(),
+                enabled: true,
+            },
+            EnvironmentVariableFile {
+                key: "b".into(),
+                value: "ok".into(),
+                enabled: true,
+            },
+        ];
+        assert!(check_expansion_budget(&request, &ordered).is_ok());
+        assert_eq!(resolve_variables(&request.body, &ordered), "ok");
+    }
+
+    #[test]
+    fn expansion_budget_counts_all_request_fields_and_work() {
+        let request: RequestItem = serde_json::from_value(serde_json::json!({
+            "name": "budget", "method": "POST", "url": "https://example.test/",
+            "body_type": "raw", "body": "x".repeat(1024 * 1024),
+            "params": [{"key":"a", "value":"x".repeat(1024 * 1024), "enabled":true}]
+        }))
+        .unwrap();
+        let vars: Vec<_> = (0..100)
+            .map(|i| EnvironmentVariableFile {
+                key: format!("unused{i}"),
+                value: String::new(),
+                enabled: true,
+            })
+            .collect();
+        assert!(check_expansion_budget(&request, &vars)
+            .unwrap_err()
+            .contains("Variable expansion exceeds"));
+    }
 
     #[test]
     fn test_html_escape_escapes_markup() {

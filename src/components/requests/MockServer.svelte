@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '../../lib/tauri'
+  import { createSessionServiceStart } from '../../lib/connectionCleanup'
   import { Play, Square, Plus, Trash2, Server } from '@lucide/svelte'
 
   type KeyValue = { key: string; value: string; enabled: boolean }
@@ -38,6 +39,9 @@
     },
   ])
   let running = $state(false)
+  let starting = $state(false)
+  let mounted = true
+  let pollGeneration = 0
   let requestCount = $state(0)
   let error = $state<string | null>(null)
   let selectedRouteId = $state<string | null>(null)
@@ -55,77 +59,91 @@
   let selectedRoute = $derived(routes.find((r) => r.id === selectedRouteId))
 
   async function startServer() {
+    if (starting) return
+    const start = createSessionServiceStart()
+    starting = true
+    ++pollGeneration
+    const startPort = port
+    const startLan = allowLan
     error = null
     try {
-      await invoke('mock_start', {
+      await start('mock_start', {
         config: {
-          port,
+          port: startPort,
           routes,
-          bind_host: allowLan ? '0.0.0.0' : '127.0.0.1',
+          bind_host: startLan ? '0.0.0.0' : '127.0.0.1',
           cors_permissive: allowCors,
         },
       })
+      if (!mounted) return
       running = true
-      runningBindHost = allowLan ? '0.0.0.0' : '127.0.0.1'
-      pollState()
+      runningBindHost = startLan ? '0.0.0.0' : '127.0.0.1'
+      void pollState(pollGeneration, startPort)
     } catch (e) {
-      error = String(e)
+      if (mounted) error = String(e)
+    } finally {
+      if (mounted) starting = false
     }
   }
 
   async function stopServer() {
+    ++pollGeneration
     try {
       await invoke('mock_stop', { port })
-      running = false
+      if (mounted) running = false
     } catch (e) {
-      error = String(e)
+      if (mounted) error = String(e)
     }
   }
 
   let pollTimeout: ReturnType<typeof setTimeout> | null = null
   let pollingActive = false
 
-  function schedulePoll() {
+  function schedulePoll(generation: number, currentPort: number) {
     if (pollTimeout !== null) clearTimeout(pollTimeout)
-    pollTimeout = setTimeout(pollState, 2000)
+    pollTimeout = setTimeout(() => { void pollState(generation, currentPort) }, 2000)
   }
 
-  async function pollState() {
-    if (!running || !pollingActive) return
+  async function pollState(generation: number, currentPort: number) {
+    if (!running || !pollingActive || generation !== pollGeneration) return
     try {
-      const state = await invoke<MockServerState>('mock_get_state', { port })
-      if (!pollingActive) return
+      const state = await invoke<MockServerState>('mock_get_state', { port: currentPort })
+      if (!pollingActive || generation !== pollGeneration) return
       requestCount = state.request_count
       runningBindHost = state.bind_host
       allowCors = state.cors_permissive
-      schedulePoll()
+      schedulePoll(generation, currentPort)
     } catch {
-      running = false
+      if (pollingActive && generation === pollGeneration) running = false
     }
   }
 
   $effect(() => {
     const currentPort = port
+    const generation = ++pollGeneration
     pollingActive = true
     void (async () => {
       try {
         const state = await invoke<MockServerState>('mock_get_state', { port: currentPort })
-        if (!pollingActive) return
+        if (!pollingActive || generation !== pollGeneration) return
         running = state.running
         requestCount = state.request_count
         runningBindHost = state.bind_host
         allowCors = state.cors_permissive
-        if (state.running) schedulePoll()
+        if (state.running) schedulePoll(generation, currentPort)
       } catch {
-        if (pollingActive) running = false
+        if (pollingActive && generation === pollGeneration) running = false
       }
     })()
     return () => {
+      ++pollGeneration
       pollingActive = false
       if (pollTimeout !== null) clearTimeout(pollTimeout)
       pollTimeout = null
     }
   })
+
+  $effect(() => () => { mounted = false })
 
   function addRoute() {
     const newRoute: MockRoute = {
@@ -171,15 +189,15 @@
         type="number"
         class="w-20 rounded-md border border-border bg-surface px-2 py-1.5 text-sm font-mono outline-none focus:border-accent"
         bind:value={port}
-        disabled={running}
+        disabled={running || starting}
       />
     </div>
     <label class="flex items-center gap-1.5 text-xs text-text-muted">
-      <input type="checkbox" bind:checked={allowLan} class="accent-accent" disabled={running} />
+      <input type="checkbox" bind:checked={allowLan} class="accent-accent" disabled={running || starting} />
       LAN
     </label>
     <label class="flex items-center gap-1.5 text-xs text-text-muted">
-      <input type="checkbox" bind:checked={allowCors} class="accent-accent" disabled={running} />
+      <input type="checkbox" bind:checked={allowCors} class="accent-accent" disabled={running || starting} />
       CORS
     </label>
     <span class="flex items-center gap-1.5 text-xs font-medium {running ? 'text-success' : 'text-text-muted'}">
@@ -202,6 +220,7 @@
       <button
         class="flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover"
         onclick={startServer}
+        disabled={starting}
       >
         <Play class="h-4 w-4" />
         Start

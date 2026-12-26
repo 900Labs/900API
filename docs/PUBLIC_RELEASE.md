@@ -28,7 +28,9 @@ Do not create the tag if any required check fails.
 
 On a connected machine, take the candidate `900API_<version>_x64-offline-setup.exe` and verify it against the release checksum. Transfer the verified installer to a disposable Windows x64 machine or VM without the WebView2 Runtime. Disconnect that machine from the network before starting setup. Install 900API, then use **Try offline** in REST, send the sample, save it in a collection, and restart and send it again. Record the Windows version, installer checksum, and results.
 
-The Windows build rejects identical standard and offline setup files before staging. Confirm the offline installation on the disconnected machine even after that check passes.
+The Windows build verifies the Microsoft Corporation Authenticode signature on the x64 standalone installer before bundling. It records the SHA-256 digest in the job summary, checks the embedded installer against that digest and validates its signature again. Evergreen can change between builds. A change during packaging stops that build. The standard and offline setup files must differ.
+
+Before publication a separate read-only job checks the assembled manifest and installs that exact offline setup on a disposable Windows Server 2022 runner with WebView2 removed. The job blocks outbound traffic except CI management and the DNS service. It exercises the local request, save and restart through Windows UI Automation, checks SQLite and restores connectivity. This is a controlled offline simulation. An unplugged machine is still useful for independent testing.
 
 The offline setup embeds the WebView2 Evergreen Standalone Installer. The smaller setup EXE and MSI use the standard WebView2 installation mode, which can download WebView2 when needed.
 
@@ -54,9 +56,9 @@ Build jobs have read-only repository permissions and upload workflow artifacts. 
 - `900API_<version>_x64-setup.exe`
 - `900API_<version>_x64-offline-setup.exe` for releases built with the offline installer configuration
 
-The assembled packages may also contain nonempty current-version `aarch64.app.tar.gz` and `x64.app.tar.gz` archives with the `900API_` prefix. Stale, duplicate, differently named, and unexpected packages fail validation. Assembly generates `SHA256SUMS.txt`. A separate job with release write access uploads the full set to a draft, downloads it for package and checksum verification, then makes the verified draft public. If a run fails while uploading or verifying, the draft remains available for a retry.
+The assembled packages may also contain nonempty current-version `aarch64.app.tar.gz` and `x64.app.tar.gz` archives with the `900API_` prefix. Assembly rejects unexpected files, symlinks, non-regular assets and preexisting manifests, then generates `SHA256SUMS.txt`. After assembly and again on draft download, validation requires one checksum per expected package, including any approved app archives, and verifies the bytes. A separate job with release write access uploads the full set to a draft, downloads it for package and checksum verification, then makes the verified draft public. If a run fails while uploading or verifying, the draft remains available for a retry.
 
-This validates the release artifact set and confirms that the expected package files were generated. It does not install them and does not test fresh-install or upgrade behavior. Those platform smoke tests remain separate release work.
+The automatic installation check covers the Windows x64 offline setup. Other package installations and upgrades remain separate release checks.
 
 Create the annotated tag only from the reviewed release commit:
 

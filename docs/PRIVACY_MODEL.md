@@ -11,7 +11,7 @@ The desktop app keeps working data in its operating-system application data dire
 - plugin manifest metadata
 - local workspace planning metadata
 
-In regular mode the WebView stores open REST tabs on this device. These drafts include literal request values, authentication fields, and scripts in plain text, even before you save a request. They exclude response data and in-flight work. The app remembers the selected environment ID separately. Close sensitive tabs before leaving a shared computer. A storage warning means recent edits may be unavailable on restart.
+In regular mode the WebView stores open REST tabs on this device. These drafts include literal request values, authentication fields, and scripts in plain text, even before you save a request. They exclude response data and in-flight work. The app remembers the selected environment ID separately. Close sensitive tabs before leaving a shared computer. A storage warning means recent edits may be unavailable on restart. If a failed write cannot invalidate the previous recovery copy, that older copy may remain on disk.
 
 Optional JSON state uses recoverable file writes. A malformed optional file is preserved as a timestamped corrupt backup and the app continues with defaults.
 
@@ -21,7 +21,7 @@ The app can keep HTTP cookies locally when a request explicitly enables the cook
 
 Enable this mode in **Settings** before starting sensitive work. The preference remains on across launches. The app skips REST draft recovery and new REST and GraphQL history, keeps test edits and the selected environment in memory, and bypasses the REST cookie jar. A confirmed mode change reloads the interface and discards current edits. Earlier history is retained unless you choose to remove it.
 
-**Clear session and history** cancels pending REST work and active Test Runner suites, discards queued tests, clears file selections and REST cookies, deletes all local request history and resets the interface. A server may still process a request it has received. It preserves saved workspace records, regular-mode test suites, preferences and exported files. This is application cleanup. It does not erase operating-system records, the clipboard, remote server logs or files outside the app. People sharing the same operating-system account can still open saved data.
+**Clear session and history** cancels pending REST work and active Test Runner suites, discards queued tests, stops session WebSocket and SSE connections and mock servers, clears file selections and REST cookies, deletes local request history and resets the interface. A server may still process a request it has received. It preserves saved workspace records, regular-mode test suites, preferences and exported files. This is application cleanup. It does not erase operating-system records, the clipboard, remote server logs or files outside the app. People sharing the same operating-system account can still open saved data.
 
 A confirmed reset removes recovery data before storing the mode preference so a full store can make room. It attempts native cleanup even if the WebView cannot write preferences. If an error appears, the current session stays private. Retry before handing over the computer because some data or preferences may remain on disk.
 
@@ -39,13 +39,15 @@ Data leaves the device only through an action the user initiates or configures:
 - committing or pushing collection files through a configured Git repository
 - using a configured HTTP proxy
 
+Git Sync requires a fresh directory trust confirmation each app session. Git can use configured helpers and remotes in the trusted environment, so review the repository and Git configuration before trusting it.
+
 900API sends request data directly from the local Rust process. It does not proxy requests through 900 Labs infrastructure.
 
 The built-in REST example stays on the device. It uses a temporary listener on `127.0.0.1` and sends a fixed request without credentials, cookies, or a proxy.
 
 ## Credentials
 
-Literal API keys, tokens, passwords, and private URLs can be stored in local requests, environments, history snapshots, exported collections, generated snippets, and documentation. 900API does not claim to be a secret manager.
+Literal API keys, tokens, passwords and private URLs can be stored in local requests, environments, older history, exported collections, generated snippets and documentation. Current history filters known credential fields and sensitive names, but request bodies and unrecognized fields can still contain secrets. Replay may need credentials to be entered again. 900API does not claim to be a secret manager.
 
 For repositories and shared exports:
 
@@ -54,7 +56,7 @@ For repositories and shared exports:
 - keep private environment files outside version control
 - remove sensitive history entries when they are no longer needed
 
-**Workspace backups are private files.** They include every environment value, even when requests use variable references. They also include saved examples and scripts. Keep the JSON outside version control and shared folders. Restore adds copies and leaves existing records in place. Postman import can also add literal credentials to a local environment or saved request.
+**Workspace backups are private files.** They include every environment value, even when requests use variable references. They also include saved examples and scripts. Keep the JSON outside version control and shared folders. Backup export creates a new file without overwriting an existing file. Restore adds copies and leaves existing records in place. Postman import can also add literal credentials to a local environment or saved request.
 
 ## Runtime Resources
 

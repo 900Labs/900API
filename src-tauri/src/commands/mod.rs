@@ -13,6 +13,8 @@ use crate::AppState;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+mod history;
+
 #[tauri::command]
 pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -156,22 +158,28 @@ pub async fn send_request(
             upload,
         )
     };
-    let request_snapshot = history_generation
-        .map(|_| serde_json::to_string(&config).unwrap_or_else(|_| "{}".to_string()));
+    let snapshot = history_generation.and_then(|_| {
+        history::rest_snapshot(
+            &config,
+            environment_variables.as_deref().unwrap_or_default(),
+        )
+        .ok()
+    });
 
     // Resolve environment variables if provided
     let resolved_config = if let Some(vars) = &environment_variables {
-        let url = http::variables::resolve_variables(&config.url, vars);
-        let headers = http::variables::resolve_key_values(&config.headers, vars);
-        let params = http::variables::resolve_key_values(&config.params, vars);
+        let mut resolver = http::variables::Resolver::new(vars);
+        let url = resolver.resolve(&config.url)?;
+        let headers = resolver.key_values(&config.headers)?;
+        let params = resolver.key_values(&config.params)?;
         let body = if multipart_upload {
-            resolve_upload_text_fields(&config.body, vars)?
+            resolve_upload_text_fields(&config.body, &mut resolver)?
         } else if has_upload {
             config.body.clone()
         } else {
-            http::variables::resolve_variables(&config.body, vars)
+            resolver.resolve(&config.body)?
         };
-        let auth = http::variables::resolve_auth_config(&config.auth, vars);
+        let auth = resolver.auth(&config.auth)?;
         RequestConfig {
             url,
             headers,
@@ -186,7 +194,7 @@ pub async fn send_request(
 
     let response = send_rest(&resolved_config, claimed, cookies.as_deref(), upload).await?;
 
-    if let Some(snapshot) = request_snapshot {
+    if let Some((url, snapshot)) = snapshot {
         record_history(
             &state.db,
             &state.history_generation,
@@ -194,7 +202,7 @@ pub async fn send_request(
             |db| {
                 let _ = db.add_history_with_snapshot(
                     &resolved_config.method.to_string(),
-                    &resolved_config.url,
+                    &url,
                     response.status,
                     response.time_ms,
                     response.size_bytes,
@@ -209,11 +217,11 @@ pub async fn send_request(
 
 fn resolve_upload_text_fields(
     body: &str,
-    variables: &[EnvironmentVariable],
+    resolver: &mut http::variables::Resolver<'_>,
 ) -> Result<String, String> {
     let fields =
         http::parse_form_fields(body, "multipart form-data").map_err(|error| error.to_string())?;
-    let resolved = http::variables::resolve_key_values(&fields, variables);
+    let resolved = resolver.key_values(&fields)?;
     serde_json::to_string(&resolved).map_err(|error| error.to_string())
 }
 
@@ -280,20 +288,24 @@ pub async fn send_graphql(
     .await
     .map_err(|e| e.to_string())?;
 
-    record_history(
-        &state.db,
-        &state.history_generation,
-        history_generation,
-        |db| {
-            let _ = db.add_history(
-                "POST",
-                &url,
-                response.status,
-                response.time_ms,
-                response.size_bytes,
-            );
-        },
-    );
+    if let Some(history_url) =
+        history_generation.and_then(|_| history::request_url(&url, &auth, &env_vars).ok())
+    {
+        record_history(
+            &state.db,
+            &state.history_generation,
+            history_generation,
+            |db| {
+                let _ = db.add_history(
+                    "POST",
+                    &history_url,
+                    response.status,
+                    response.time_ms,
+                    response.size_bytes,
+                );
+            },
+        );
+    }
 
     Ok(response)
 }
@@ -321,18 +333,38 @@ fn record_history(
 }
 
 #[tauri::command]
-pub fn reset_private_session(
+pub async fn reset_private_session(
     state: tauri::State<'_, AppState>,
     clear_history: bool,
 ) -> Result<(), String> {
-    reset_session(
+    let _services = state.session_services.lock().await;
+    state
+        .session_service_generation
+        .fetch_add(1, Ordering::Release);
+    let result = reset_session(
         &state.db,
         &state.history_generation,
         &state.rest_requests,
         &state.test_runs,
         &state.uploads,
         clear_history,
-    )
+    );
+    state.pending_backup_restore.clear();
+    state.sync_manager.revoke_trust();
+    stop_session_services(&state.ws_manager, &state.sse_manager, &state.mock_manager).await;
+    result
+}
+
+async fn stop_session_services(
+    websocket: &crate::websocket::WsManager,
+    sse: &crate::sse::SseManager,
+    mock: &crate::mock::MockManager,
+) {
+    tokio::join!(
+        crate::websocket::stop_connections(websocket, None),
+        crate::websocket::stop_connections(sse, None),
+        crate::mock::stop_mock_servers(mock, None),
+    );
 }
 
 fn reset_session(
@@ -387,6 +419,8 @@ fn portable_collection(
 ) -> Result<api900_core::format::CollectionFile, crate::db::DbError> {
     let collection = db.get_collection(collection_id)?;
     let requests = db.list_requests(collection_id)?;
+    export::validate_api_key_locations(&requests)
+        .map_err(|error| crate::db::DbError::Serialization(error.to_string()))?;
     let mut response_examples = std::collections::HashMap::new();
     for request in &requests {
         response_examples.insert(request.id.clone(), db.list_response_examples(&request.id)?);
@@ -466,7 +500,17 @@ pub fn list_history(
 
 #[tauri::command]
 pub fn clear_history(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    with_db(&state, |db| db.clear_history())
+    clear_history_and_fence(&state.db, &state.history_generation)
+}
+
+fn clear_history_and_fence(
+    db: &Mutex<Option<Database>>,
+    generation: &AtomicU64,
+) -> Result<(), String> {
+    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    let database = guard.as_ref().ok_or("Database not initialized")?;
+    generation.fetch_add(1, Ordering::Release);
+    database.clear_history().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -630,60 +674,51 @@ pub fn update_environment(
 #[tauri::command]
 pub async fn export_collection(
     state: tauri::State<'_, AppState>,
+    window: tauri::WebviewWindow,
     collection_id: String,
-    path: String,
-) -> Result<(), String> {
-    let target = validate_user_file_path(&path)?;
-    let json = with_db(&state, |db| {
+) -> Result<Option<String>, String> {
+    let (name, json) = with_db(&state, |db| {
         let portable = portable_collection(db, &collection_id)?;
-        api900_core::format::to_pretty_json(&portable)
-            .map_err(|error| crate::db::DbError::Serialization(error.to_string()))
+        let json = api900_core::format::to_pretty_json(&portable)
+            .map_err(|error| crate::db::DbError::Serialization(error.to_string()))?;
+        Ok((portable.name, json))
     })?;
-    tokio::task::spawn_blocking(move || {
-        std::fs::write(&target, json).map_err(|error| crate::db::DbError::Io(error.to_string()))
-    })
-    .await
-    .map_err(|error| format!("Export task failed: {error}"))?
-    .map_err(|error| error.to_string())
+    let Some(path) = crate::user_files::choose_save(
+        &window,
+        "Export collection",
+        &["json"],
+        &format!("{name}.json"),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    crate::user_files::publish_bytes(path, json).await.map(Some)
 }
 
 #[tauri::command]
 pub async fn export_openapi(
     state: tauri::State<'_, AppState>,
+    window: tauri::WebviewWindow,
     collection_id: String,
-    path: String,
-) -> Result<(), String> {
-    let target = validate_user_file_path(&path)?;
+) -> Result<Option<String>, String> {
     let (collection, requests) = with_db(&state, |db| {
-        let collections = db.list_collections()?;
-        let collection = collections
-            .into_iter()
-            .find(|c| c.id == collection_id)
-            .ok_or_else(|| crate::db::DbError::NotFound(format!("Collection {}", collection_id)))?;
+        let collection = db.get_collection(&collection_id)?;
         let requests = db.list_requests(&collection.id)?;
         Ok((collection, requests))
     })?;
-    tokio::task::spawn_blocking(move || {
-        export::export_openapi_collection(&collection, &requests, &target)
-            .map_err(|error| crate::db::DbError::Io(error.to_string()))
-    })
-    .await
-    .map_err(|error| format!("Export task failed: {error}"))?
-    .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub async fn import_collection_file(
-    state: tauri::State<'_, AppState>,
-    path: String,
-) -> Result<Collection, String> {
-    let source = validate_user_file_path(&path)?;
-    let imported = tokio::task::spawn_blocking(move || {
-        export::import_collection(&source).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("Import task failed: {error}"))??;
-    with_db(&state, |db| db.import_collection_file(&imported))
+    let Some(path) = crate::user_files::choose_save(
+        &window,
+        "Export OpenAPI",
+        &["json"],
+        &format!("{}.openapi.json", collection.name),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let json = export::openapi_json(&collection, &requests).map_err(|error| error.to_string())?;
+    crate::user_files::publish_bytes(path, json).await.map(Some)
 }
 
 #[tauri::command]
@@ -699,15 +734,48 @@ pub async fn run_test_script(
 }
 
 #[tauri::command]
+pub fn get_session_service_generation(state: tauri::State<'_, AppState>) -> u64 {
+    state.session_service_generation.load(Ordering::Acquire)
+}
+
+async fn lock_service_start<'a>(
+    gate: &'a tokio::sync::Mutex<()>,
+    current: &AtomicU64,
+    expected: u64,
+) -> Result<tokio::sync::MutexGuard<'a, ()>, String> {
+    let services = gate.lock().await;
+    if current.load(Ordering::Acquire) != expected {
+        return Err("Session was reset".into());
+    }
+    Ok(services)
+}
+
+#[tauri::command]
 pub async fn ws_connect(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     id: String,
     url: String,
+    service_generation: u64,
 ) -> Result<(), String> {
-    crate::websocket::connect_websocket(app, state.ws_manager.clone(), id, url)
+    let ready = {
+        let _services = lock_service_start(
+            &state.session_services,
+            &state.session_service_generation,
+            service_generation,
+        )
+        .await?;
+        crate::websocket::connect_websocket(Some(app), state.ws_manager.clone(), id, url)
+            .map_err(|error| error.to_string())?
+    };
+    let result = ready
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|_| "WebSocket connection canceled".to_string())?
+        .map_err(|error| error.to_string());
+    if state.session_service_generation.load(Ordering::Acquire) != service_generation {
+        return Err("Session was reset".into());
+    }
+    result
 }
 
 #[tauri::command]
@@ -721,8 +789,10 @@ pub fn ws_send(
 }
 
 #[tauri::command]
-pub fn ws_disconnect(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
-    crate::websocket::disconnect_websocket(&state.ws_manager, &id).map_err(|e| e.to_string())
+pub async fn ws_disconnect(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let _services = state.session_services.lock().await;
+    crate::websocket::stop_connections(&state.ws_manager, Some(&id)).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -740,15 +810,33 @@ pub async fn sse_connect(
     id: String,
     url: String,
     headers: Vec<KeyValue>,
+    service_generation: u64,
 ) -> Result<(), String> {
-    crate::sse::connect_sse(app, state.sse_manager.clone(), id, url, headers)
+    let ready = {
+        let _services = lock_service_start(
+            &state.session_services,
+            &state.session_service_generation,
+            service_generation,
+        )
+        .await?;
+        crate::sse::connect_sse(Some(app), state.sse_manager.clone(), id, url, headers)
+            .map_err(|error| error.to_string())?
+    };
+    let result = ready
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|_| "SSE connection canceled".to_string())?
+        .map_err(|error| error.to_string());
+    if state.session_service_generation.load(Ordering::Acquire) != service_generation {
+        return Err("Session was reset".into());
+    }
+    result
 }
 
 #[tauri::command]
-pub fn sse_disconnect(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
-    crate::sse::disconnect_sse(&state.sse_manager, &id).map_err(|e| e.to_string())
+pub async fn sse_disconnect(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+    let _services = state.session_services.lock().await;
+    crate::websocket::stop_connections(&state.sse_manager, Some(&id)).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -776,15 +864,24 @@ pub async fn send_grpc(
 pub async fn mock_start(
     state: tauri::State<'_, AppState>,
     config: crate::mock::MockServerConfig,
+    service_generation: u64,
 ) -> Result<(), String> {
+    let _services = lock_service_start(
+        &state.session_services,
+        &state.session_service_generation,
+        service_generation,
+    )
+    .await?;
     crate::mock::start_mock_server(state.mock_manager.clone(), config)
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn mock_stop(state: tauri::State<'_, AppState>, port: u16) -> Result<(), String> {
-    crate::mock::stop_mock_server(&state.mock_manager, port).map_err(|e| e.to_string())
+pub async fn mock_stop(state: tauri::State<'_, AppState>, port: u16) -> Result<(), String> {
+    let _services = state.session_services.lock().await;
+    crate::mock::stop_mock_servers(&state.mock_manager, Some(port)).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -798,6 +895,27 @@ pub fn mock_get_state(
 #[tauri::command]
 pub fn mock_list_servers(state: tauri::State<'_, AppState>) -> Vec<u16> {
     crate::mock::list_mock_servers(&state.mock_manager)
+}
+
+#[tauri::command]
+pub async fn sync_choose_and_trust_directory(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<crate::sync::SyncConfig>, String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let manager = state.sync_manager.clone();
+    let generation = manager.trust_generation();
+    tokio::task::spawn_blocking(move || {
+        let Some(selected) = app.dialog().file().set_title("Choose a dedicated Git sync directory").blocking_pick_folder() else { return Ok(None) };
+        let path = selected.into_path().map_err(|e| e.to_string())?;
+        let text = format!("Trust this directory and its Git configuration for this session? Git can read and write files, connect to configured remotes, and run commands defined by the repository or its configuration. Trust only a repository you control.\n\n{}", path.display());
+        if !app.dialog().message(text).title("Trust Git sync directory").buttons(MessageDialogButtons::OkCancel).blocking_show() { return Ok(None); }
+        let path = manager.trust_directory_if_current(&path, generation).map_err(|e| e.to_string())?;
+        let mut config = manager.get_config().unwrap_or_default();
+        config.directory = path.to_string_lossy().to_string();
+        if let Err(error) = manager.set_config(config.clone()) { manager.revoke_trust(); return Err(error.to_string()); }
+        Ok(Some(config))
+    }).await.map_err(|e| format!("Directory selection failed: {e}"))?
 }
 
 #[tauri::command]
@@ -957,64 +1075,6 @@ pub fn docs_to_markdown(doc: crate::docs::ApiDoc) -> String {
 #[tauri::command]
 pub fn docs_to_html(doc: crate::docs::ApiDoc) -> String {
     crate::docs::docs_to_html(&doc)
-}
-
-#[tauri::command]
-pub fn validate_user_file_path(path: &str) -> Result<std::path::PathBuf, String> {
-    let target = std::path::Path::new(path);
-
-    if !target.is_absolute() {
-        return Err("Path must be absolute".to_string());
-    }
-
-    if target
-        .components()
-        .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return Err("Path traversal is not allowed".to_string());
-    }
-
-    let home = dirs::home_dir()
-        .ok_or_else(|| "Could not determine home directory".to_string())?
-        .canonicalize()
-        .map_err(|e| format!("Could not resolve home directory: {}", e))?;
-
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let parent = parent.canonicalize().map_err(|e| {
-        format!(
-            "Parent directory does not exist or is not accessible: {}",
-            e
-        )
-    })?;
-
-    if !parent.starts_with(&home) {
-        return Err(format!("Path '{}' is outside the allowed directory", path));
-    }
-
-    let file_name = target
-        .file_name()
-        .ok_or_else(|| "Path must include a file name".to_string())?;
-    let safe_target = parent.join(file_name);
-
-    if let Ok(metadata) = std::fs::symlink_metadata(&safe_target) {
-        if metadata.file_type().is_symlink() {
-            return Err("Refusing to access a symbolic link path".to_string());
-        }
-    }
-
-    Ok(safe_target)
-}
-
-#[tauri::command]
-pub async fn write_text_file(path: String, content: String) -> Result<(), String> {
-    let target = validate_user_file_path(&path)?;
-    tokio::task::spawn_blocking(move || std::fs::write(&target, content))
-        .await
-        .map_err(|error| format!("Write task failed: {error}"))?
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1195,23 +1255,86 @@ pub struct PostmanImportResult {
     warnings: Vec<String>,
 }
 
+enum SelectedImport {
+    Native(api900_core::format::CollectionFile),
+    Postman(import::PostmanImport),
+    OpenApi(String, Option<String>, Vec<import::ImportedRequest>),
+}
+
+fn parse_selected_import(content: &str, path: &std::path::Path) -> Result<SelectedImport, String> {
+    let native_error = match api900_core::format::parse_collection(content) {
+        Ok(collection) => return Ok(SelectedImport::Native(collection)),
+        Err(error) => error,
+    };
+    let postman_error = match import::parse_postman(content) {
+        Ok(collection) => return Ok(SelectedImport::Postman(collection)),
+        Err(error) => error,
+    };
+    match import::parse_openapi(content, path) {
+        Ok((name, description, requests)) => Ok(SelectedImport::OpenApi(name, description, requests)),
+        Err(error) => Err(format!("Could not import file as 900API JSON, Postman, or OpenAPI. Native: {native_error}; Postman: {postman_error}; OpenAPI: {error}")),
+    }
+}
+
 #[tauri::command]
-pub async fn import_postman(
+pub async fn import_selected_collection(
     state: tauri::State<'_, AppState>,
-    path: String,
-) -> Result<PostmanImportResult, String> {
-    let source = validate_user_file_path(&path)?;
-    let imported = tokio::task::spawn_blocking(move || {
-        import::import_postman_details(&source).map_err(|error| error.to_string())
+    window: tauri::WebviewWindow,
+) -> Result<Option<PostmanImportResult>, String> {
+    let Some(path) =
+        crate::user_files::choose_open(&window, "Import API collection", &["json", "yaml", "yml"])
+            .await?
+    else {
+        return Ok(None);
+    };
+    let parsed = tokio::task::spawn_blocking(move || {
+        let content = path.read(
+            crate::user_files::MAX_IMPORT_BYTES,
+            "The selected collection exceeds 64 MiB.",
+        )?;
+        let text =
+            std::str::from_utf8(&content).map_err(|_| "The selected collection is not UTF-8.")?;
+        parse_selected_import(text, path.path())
     })
     .await
     .map_err(|error| format!("Import task failed: {error}"))??;
+    match parsed {
+        SelectedImport::Native(imported) => {
+            let count = imported.requests.len();
+            let collection = with_db(&state, |db| db.import_collection_file(&imported))?;
+            Ok(Some(PostmanImportResult {
+                collection,
+                environment: None,
+                request_count: count,
+                warnings: Vec::new(),
+            }))
+        }
+        SelectedImport::Postman(imported) => commit_postman(&state, imported).map(Some),
+        SelectedImport::OpenApi(name, description, requests) => {
+            let count = requests.len();
+            let collection = with_db(&state, |db| {
+                db.import_requests_collection(&name, description.as_deref(), &requests)
+            })?;
+            Ok(Some(PostmanImportResult {
+                collection,
+                environment: None,
+                request_count: count,
+                warnings: Vec::new(),
+            }))
+        }
+    }
+}
+
+fn commit_postman(
+    state: &tauri::State<'_, AppState>,
+    imported: import::PostmanImport,
+) -> Result<PostmanImportResult, String> {
     let variables = if imported.variables.is_empty() {
         None
     } else {
         Some(serde_json::to_string(&imported.variables).map_err(|e| e.to_string())?)
     };
-    let (collection, environment) = with_db(&state, |db| {
+    let (collection, environment) = with_db(state, |db| {
         db.import_requests_with_environment(
             &imported.name,
             imported.description.as_deref(),
@@ -1227,23 +1350,6 @@ pub async fn import_postman(
         }),
         request_count: imported.requests.len(),
         warnings: imported.warnings,
-    })
-}
-
-#[tauri::command]
-pub async fn import_openapi(
-    state: tauri::State<'_, AppState>,
-    path: String,
-) -> Result<Collection, String> {
-    let source = validate_user_file_path(&path)?;
-    let (name, description, requests) = tokio::task::spawn_blocking(move || {
-        import::import_openapi_collection(&source).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("Import task failed: {error}"))??;
-
-    with_db(&state, |db| {
-        db.import_requests_collection(&name, description.as_deref(), &requests)
     })
 }
 
@@ -1385,6 +1491,179 @@ mod rest_cancel_tests {
         assert_eq!(generation.load(Ordering::Acquire), 1);
     }
 
+    #[tokio::test]
+    async fn session_services_reject_starts_delivered_after_their_generation_was_reset() {
+        let gate = tokio::sync::Mutex::new(());
+        let generation = AtomicU64::default();
+        let stale = generation.load(Ordering::Acquire);
+        {
+            let _reset = gate.lock().await;
+            generation.fetch_add(1, Ordering::Release);
+        }
+        let error = lock_service_start(&gate, &generation, stale)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "Session was reset");
+        let current = generation.load(Ordering::Acquire);
+        assert!(lock_service_start(&gate, &generation, current)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn session_services_reset_closes_active_and_pending_streams_and_rebinds_mock() {
+        use futures_util::StreamExt;
+        use std::time::Duration;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            sync::oneshot,
+            time::timeout,
+        };
+
+        let limit = Duration::from_secs(5);
+        let ws_manager = crate::websocket::create_ws_manager();
+        let sse_manager = crate::sse::create_sse_manager();
+        let mock_manager = crate::mock::create_mock_manager();
+
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_url = format!("ws://{}", ws_listener.local_addr().unwrap());
+        let ws_peer = tokio::spawn(async move {
+            let (socket, _) = ws_listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            assert!(socket
+                .next()
+                .await
+                .is_none_or(|frame| frame.is_err() || frame.is_ok_and(|msg| msg.is_close())));
+        });
+        let ws =
+            crate::websocket::connect_websocket(None, ws_manager.clone(), "active".into(), ws_url)
+                .unwrap();
+        timeout(limit, ws).await.unwrap().unwrap().unwrap();
+
+        let sse_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sse_url = format!("http://{}", sse_listener.local_addr().unwrap());
+        let sse_peer = tokio::spawn(async move {
+            let (mut socket, _) = sse_listener.accept().await.unwrap();
+            // The body stays open after a complete event.
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+                assert!(request.len() < 8192);
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: fixture\n\n").await.unwrap();
+            assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        });
+        let sse =
+            crate::sse::connect_sse(None, sse_manager.clone(), "active".into(), sse_url, vec![])
+                .unwrap();
+        timeout(limit, sse).await.unwrap().unwrap().unwrap();
+
+        async fn hold_handshake() -> (String, oneshot::Receiver<()>, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (accepted, ready) = oneshot::channel();
+            let address = listener.local_addr().unwrap().to_string();
+            let peer = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert!(socket.read(&mut [0; 1024]).await.unwrap() > 0);
+                let _ = accepted.send(());
+                // Do not reply to the handshake. Confirm the client closes it on reset.
+                let _ = socket.read_to_end(&mut Vec::new()).await;
+            });
+            (address, ready, peer)
+        }
+
+        let (address, ws_started, pending_ws_peer) = hold_handshake().await;
+        let pending_ws = crate::websocket::connect_websocket(
+            None,
+            ws_manager.clone(),
+            "pending".into(),
+            format!("ws://{address}"),
+        )
+        .unwrap();
+        let (address, sse_started, pending_sse_peer) = hold_handshake().await;
+        let pending_sse = crate::sse::connect_sse(
+            None,
+            sse_manager.clone(),
+            "pending".into(),
+            format!("http://{address}"),
+            vec![],
+        )
+        .unwrap();
+        timeout(limit, ws_started).await.unwrap().unwrap();
+        timeout(limit, sse_started).await.unwrap().unwrap();
+
+        let mut config = crate::mock::MockServerConfig {
+            port: 0,
+            routes: vec![crate::mock::MockRoute {
+                id: "fixture".into(),
+                method: "GET".into(),
+                path: "/hold".into(),
+                status: 200,
+                headers: vec![],
+                body: "old session data".into(),
+                delay_ms: 60_000,
+            }],
+            bind_host: None,
+            cors_permissive: false,
+        };
+        crate::mock::start_mock_server(mock_manager.clone(), config.clone())
+            .await
+            .unwrap();
+        config.port = crate::mock::list_mock_servers(&mock_manager)[0];
+        let mock_url = format!("http://127.0.0.1:{}/hold", config.port);
+        let mock_request = tokio::spawn({
+            let mock_url = mock_url.clone();
+            async move { reqwest::get(mock_url).await }
+        });
+        timeout(limit, async {
+            loop {
+                if crate::mock::get_mock_server_state(&mock_manager, config.port)
+                    .unwrap()
+                    .request_count
+                    == 1
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        timeout(
+            limit,
+            stop_session_services(&ws_manager, &sse_manager, &mock_manager),
+        )
+        .await
+        .unwrap();
+        assert!(timeout(limit, pending_ws).await.unwrap().is_err());
+        assert!(timeout(limit, pending_sse).await.unwrap().is_err());
+        assert!(timeout(limit, mock_request)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        for peer in [ws_peer, sse_peer, pending_ws_peer, pending_sse_peer] {
+            timeout(limit, peer).await.unwrap().unwrap();
+        }
+        assert!(crate::websocket::get_websocket_state(&ws_manager, "active").is_err());
+        assert!(crate::sse::get_sse_state(&sse_manager, "active").is_err());
+        assert!(crate::mock::list_mock_servers(&mock_manager).is_empty());
+
+        config.routes[0].delay_ms = 0;
+        config.routes[0].body = "new session".into();
+        crate::mock::start_mock_server(mock_manager.clone(), config)
+            .await
+            .unwrap();
+        let response = timeout(limit, reqwest::get(mock_url))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "new session");
+        crate::mock::stop_mock_servers(&mock_manager, None).await;
+    }
+
     #[test]
     fn private_session_skips_history_and_reset_fences_late_writes() {
         let db = Database::open(std::path::Path::new(":memory:")).unwrap();
@@ -1472,7 +1751,7 @@ mod rest_cancel_tests {
         }];
         let payload = resolve_upload_text_fields(
             r#"[{"key":"file-description","value":"{{value}}"}]"#,
-            &variables,
+            &mut http::variables::Resolver::new(&variables),
         )
         .unwrap();
         let fields = http::parse_form_fields(&payload, "multipart form-data").unwrap();

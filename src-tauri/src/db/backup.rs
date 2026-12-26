@@ -396,6 +396,7 @@ impl Database {
             )?;
         }
 
+        super::normalize_extreme_sort_orders(&transaction)?;
         transaction.commit()?;
         Ok(backup.counts())
     }

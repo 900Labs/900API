@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject invalid Postman API key locations until the user corrects them. Keep missing locations compatible with the header default.
+- Keep delayed saved request and example results attached to the right selection. Recover from blocked storage, stale autosaves and out-of-range ordering on restore.
+- Report failed numeric assertions safely for multilingual text. Limit variable expansion, CLI response size, unfinished SSE events and memory used by multipart redirects.
 - Stop active and queued Test Runner suites when clearing a session. Clear recovery data even when browser storage is full and report any incomplete reset.
 - Keep the current environment selection when saving variable edits.
 - Wait for a pending file replacement before allowing Send through the button, keyboard or menu.
@@ -40,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Filter recognized credentials from automatic draft, test and history copies. Stop live connections and mock servers when clearing a shared session.
+- Use native file approvals, new export names and one-use backup restore confirmations. Require Git directory trust each session and keep a separate file for each export.
+- Check WebView2 publisher and embedded bytes, test the assembled offline setup before publication and require exact release checksums.
 - Update the locked JSON parser to `serde_json 1.0.157` to address [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html), [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) and [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html).
 
 ## [0.3.0] - 2026-12-04

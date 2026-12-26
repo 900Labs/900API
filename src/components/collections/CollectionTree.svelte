@@ -1,7 +1,6 @@
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity'
   import { invoke } from '../../lib/tauri'
-  import { open, save } from '@tauri-apps/plugin-dialog'
   import {
     ChevronDown,
     ChevronRight,
@@ -349,13 +348,8 @@
 
   async function exportCollection(col: Collection) {
     try {
-      const path = await save({
-        defaultPath: `${col.name.replace(/\s+/g, '_')}.json`,
-        filters: [{ name: 'JSON', extensions: ['json'] }],
-      })
-      if (path) {
-        await invoke('export_collection', { collectionId: col.id, path })
-      }
+      error = null
+      await invoke('export_collection', { collectionId: col.id })
       contextMenu = null
     } catch (e) {
       error = String(e)
@@ -364,13 +358,8 @@
 
   async function exportOpenApi(col: Collection) {
     try {
-      const path = await save({
-        defaultPath: `${col.name.replace(/\s+/g, '_')}.openapi.json`,
-        filters: [{ name: 'OpenAPI JSON', extensions: ['json'] }],
-      })
-      if (path) {
-        await invoke('export_openapi', { collectionId: col.id, path })
-      }
+      error = null
+      await invoke('export_openapi', { collectionId: col.id })
       contextMenu = null
     } catch (e) {
       error = String(e)
@@ -379,31 +368,13 @@
 
   async function importCollection() {
     importSummary = null
+    error = null
     try {
-      const path = await open({
-        title: 'Import collection from your home folder',
-        filters: [{ name: 'API collections', extensions: ['json', 'yaml', 'yml'] }],
-        multiple: false,
-      })
-      if (path && typeof path === 'string') {
-        try {
-          await invoke('import_collection_file', { path })
-        } catch (nativeError) {
-          try {
-            importSummary = await invoke<PostmanSummary>('import_postman', { path })
-          } catch (postmanError) {
-            try {
-              await invoke('import_openapi', { path })
-            } catch (openApiError) {
-              throw new Error(
-                `Could not import file as 900API JSON, Postman, or OpenAPI. Native: ${nativeError}; Postman: ${postmanError}; OpenAPI: ${openApiError}`
-              )
-            }
-          }
-        }
-        if (importSummary?.environment) window.dispatchEvent(new CustomEvent('900api:environments-changed'))
-        window.dispatchEvent(new CustomEvent('900api:collections-changed'))
-      }
+      const imported = await invoke<PostmanSummary | null>('import_selected_collection')
+      if (!imported) return
+      importSummary = imported
+      if (imported.environment) window.dispatchEvent(new CustomEvent('900api:environments-changed'))
+      window.dispatchEvent(new CustomEvent('900api:collections-changed'))
     } catch (e) {
       error = String(e)
     }

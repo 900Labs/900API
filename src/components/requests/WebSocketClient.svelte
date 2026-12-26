@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke, listen } from '../../lib/tauri'
-  import { createConnectionLifecycle } from '../../lib/connectionCleanup'
+  import { createConnectionLifecycle, createSessionServiceStart } from '../../lib/connectionCleanup'
   import { Plug, Unplug, Send, Trash2 } from '@lucide/svelte'
 
   type WsMessage = {
@@ -38,6 +38,7 @@
 
   async function connect() {
     if (!url.trim()) return
+    const start = createSessionServiceStart()
     const id = crypto.randomUUID()
     connectionId = id
     messages = []
@@ -67,7 +68,7 @@
     }
     unlistenMessage = messageListener
 
-    const result = await lifecycle.establish(id, () => invoke('ws_connect', { id, url }))
+    const result = await lifecycle.establish(id, () => start('ws_connect', { id, url }))
     if (!result.active && result.error && !lifecycle.isDestroyed() && connectionId === id) {
       status = 'error'
       error = String(result.error)

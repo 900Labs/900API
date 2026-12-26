@@ -89,6 +89,10 @@ pub enum AuthType {
     Hawk,
 }
 
+fn default_api_key_location() -> String {
+    "header".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AuthConfig {
     #[serde(default)]
@@ -103,7 +107,7 @@ pub struct AuthConfig {
     pub api_key: String,
     #[serde(default)]
     pub api_key_name: String,
-    #[serde(default)]
+    #[serde(default = "default_api_key_location")]
     pub api_key_in: String, // "header" or "query"
     // OAuth 2.0
     #[serde(default)]

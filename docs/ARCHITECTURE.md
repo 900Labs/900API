@@ -61,19 +61,19 @@ The embedded tree loads the collection list once and tells the workspace whether
 
 ### REST recovery
 
-The REST workbench stays mounted while other tools are visible. `src/lib/restDraftStorage.ts` selects editable request fields for the versioned WebView record `900api.rest-drafts`. It restores valid tabs and reports skipped records or failed writes. Response bodies, pending sends, and resolved environment values are excluded. The environment selector persists the ID separately in `900api-active-environment`. A deleted selection resolves to no environment. Refreshing variables preserves the last selection, including an empty selection. Explicit selection and creation events carry the intended ID across overlapping loads.
+The REST workbench stays mounted while other tools are visible. `src/lib/restDraftStorage.ts` selects editable request fields for the versioned WebView record `900api.rest-drafts`. It restores valid tabs and reports skipped records or failed writes. If a write fails, the app attempts to invalidate the older recovery copy. If invalidation also fails, that older copy may remain and the interface warns the user. Automatic snapshots exclude response bodies, pending sends and resolved environment values. They scrub recognized credentials while preserving variable references. Free-form content can still contain secrets. The environment selector persists the ID separately in `900api-active-environment`. A deleted selection resolves to no environment. Refreshing variables preserves the last selection, including an empty selection. Explicit selection and creation events carry the intended ID across overlapping loads.
 
 ### Shared sessions and file uploads
 
-`src/lib/privacy.ts` controls WebView recovery, environment selection and the session preference. Shared test suites stay in memory across tool changes. REST and GraphQL sends pass `privateSession` to skip SQLite history. A reset advances the history generation under the database lock, cancels REST reservations, signals active Test Runner subscriptions and replaces the shared cookie jar. A single subscription spans the whole batch. Each suite checks it before starting and while awaiting scripts and HTTP. Late completions from a previous generation cannot repopulate history.
+`src/lib/privacy.ts` controls WebView recovery, environment selection and the session preference. Shared test suites stay in memory across tool changes. REST and GraphQL sends pass `privateSession` to skip SQLite history. A reset advances the history generation under the database lock, cancels REST reservations, signals active Test Runner subscriptions, stops session WebSocket and SSE connections and mock servers, and replaces the shared cookie jar. A history deletion failure is reported after other cleanup has been attempted. A single subscription spans the whole batch. Each suite checks it before starting and while awaiting scripts and HTTP. Late completions from a previous generation cannot repopulate history.
 
 `src-tauri/src/uploads.rs` reads a regular file selected through a native dialog into bounded memory. The WebView receives a token, basename and size. Rust resolves tokens at send time. While the picker reads a file, the editor blocks all Send actions for that tab. Late selections from a previous tab or body type are released. Attachment bytes remain separate from the text request configuration. Recovered tabs store only file field placeholders and require reattachment. Upload sends bypass history and use the guarded redirect policy even for GET.
 
 ### Workspace backups and migration
 
-`src-tauri/src/backup.rs` writes a bounded SQLite snapshot to a temporary file beside the chosen destination, syncs it, and renames it into place. `src-tauri/src/db/backup.rs` checks the version, record relationships, nesting, and embedded data. Restore inserts parent collections first and remaps request and example references to fresh IDs. A failed insert rolls back the entire restore.
+`src-tauri/src/backup.rs` exports a bounded SQLite snapshot through a native save dialog. It syncs a temporary sibling and publishes a new destination without replacing an existing file. Restore validates the selected file before issuing a window-bound, single-use token that expires after five minutes. `src-tauri/src/db/backup.rs` checks the version, record relationships, nesting and embedded data. Restore inserts parent collections first and remaps request and example references to fresh IDs. A failed insert rolls back the entire restore. A consumed token must be replaced by selecting the file again.
 
-Postman imports create a collection and optional environment together. The importer resolves inherited authentication while walking folders and returns a summary of omissions. No import or recovery flow automatically runs a request or script.
+Postman imports create a collection and optional environment together. The importer resolves inherited authentication while walking folders and returns a summary of omissions. Invalid API key locations are not converted into another authentication location. No import or recovery flow automatically runs a request or script.
 
 ## Portable Collection Format
 
@@ -108,12 +108,16 @@ The JavaScript context has no filesystem, network, DOM, `process`, `require`, or
 - Git remotes configured by the user in the selected sync repository
 - local mock server ports started by the user
 
+Desktop and CLI response bodies have a 50 MiB decoded limit. Variable expansion has a 32 MiB output limit and a 160 MiB work limit. SSE buffers and individual events are limited to 1 MiB. Redirect-enabled multipart replay is limited to 32 MiB after encoding.
+
+Git Sync requires a native directory selection and trust confirmation for the current session. Git still uses the trusted repository and user configuration, including configured helpers, hooks and remotes.
+
 The application does not include telemetry, hosted account sync, remote logging, automatic update checks, or a 900 Labs API dependency.
 
 Mock servers bind to `127.0.0.1` unless the user explicitly selects LAN exposure. TLS certificate validation is enabled by default. Per-request settings can change timeouts, redirects, proxy use, cookie persistence, and certificate verification. REST and CLI keep requests with custom data on their original origin while following redirects. All built-in HTTP redirect policies stop HTTPS downgrades.
 
 ## Release Architecture
 
-CI runs the same `scripts/verify-local.sh` gate used by contributors. Tags matching `v*` start a read-only Tauri matrix build for macOS arm64, macOS x86_64, Ubuntu 22.04, and Windows x86_64. After assembly verifies the packages and creates SHA-256 checksums, a separate publish job verifies the draft before making it public.
+CI runs the same `scripts/verify-local.sh` gate used by contributors. Tags matching `v*` start a read-only Tauri matrix build for macOS arm64, macOS x86_64, Ubuntu 22.04, and Windows x86_64. After assembly verifies the packages and creates SHA-256 checksums, an offline setup job tests the assembled Windows installer. Publication requires that job and verification of the full draft download.
 
 Repository signing secrets are not required for the first release. Without them, Windows and macOS artifacts are unsigned. macOS CI uses an ad-hoc identity for bundle integrity, not Apple notarization.

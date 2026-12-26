@@ -466,21 +466,26 @@ import { writable, derived } from 'svelte/store'
     { value: 'zh', label: '中文', flag: '🇨🇳' },
   ]
 
-  const storedLocale = typeof localStorage !== 'undefined'
-    ? (localStorage.getItem('900api-locale') as Locale) || 'en'
-    : 'en'
+  function readLocale(): Locale {
+    try {
+      const stored = localStorage.getItem('900api-locale')
+      return locales.some((item) => item.value === stored) ? stored as Locale : 'en'
+    } catch {
+      return 'en'
+    }
+  }
 
-  export const locale = writable<Locale>(storedLocale)
+  export const locale = writable<Locale>(readLocale())
 
   locale.subscribe((value) => {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('900api-locale', value)
-    }
+    try { localStorage.setItem('900api-locale', value) } catch { /* language remains available for this session */ }
   })
 
   export const t = derived(locale, ($locale) => {
     return (key: string): string => {
-      const dict = translations[$locale] || translations.en
-      return dict[key] || translations.en[key] || key
+      const dict = Object.hasOwn(translations, $locale) ? translations[$locale] : translations.en
+      if (Object.hasOwn(dict, key)) return dict[key]
+      if (Object.hasOwn(translations.en, key)) return translations.en[key]
+      return key
     }
   })

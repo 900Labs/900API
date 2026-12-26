@@ -60,10 +60,58 @@ fn validate_collection_parent(
     Ok(ParentValidation::Valid)
 }
 
+// Keep sibling positions representable by the API's i32 model, preserving the
+// same order used by list queries even for legacy SQLite i64 values.
+fn normalize_sort_orders(conn: &Connection) -> Result<(), DbError> {
+    conn.execute_batch(
+        "WITH ranked AS (SELECT id, ROW_NUMBER() OVER (PARTITION BY parent_id ORDER BY sort_order, name, id) AS position FROM collections)
+         UPDATE collections SET sort_order = (SELECT position FROM ranked WHERE ranked.id = collections.id);
+         WITH ranked AS (SELECT id, ROW_NUMBER() OVER (PARTITION BY collection_id ORDER BY sort_order, name, id) AS position FROM requests)
+         UPDATE requests SET sort_order = (SELECT position FROM ranked WHERE ranked.id = requests.id);",
+    )?;
+    Ok(())
+}
+
+fn normalize_extreme_sort_orders(conn: &Connection) -> Result<(), DbError> {
+    let extreme: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collections WHERE sort_order < ?1 OR sort_order >= ?2)
+             OR EXISTS(SELECT 1 FROM requests WHERE sort_order < ?1 OR sort_order >= ?2)",
+        params![i32::MIN as i64, i32::MAX as i64],
+        |row| row.get(0),
+    )?;
+    if extreme {
+        normalize_sort_orders(conn)?;
+    }
+    Ok(())
+}
+
+fn next_sort_order(
+    conn: &Connection,
+    collections: bool,
+    parent: Option<&str>,
+) -> Result<i32, DbError> {
+    let query = if collections {
+        "SELECT COALESCE(MIN(sort_order), 0), COALESCE(MAX(sort_order), 0) FROM collections WHERE parent_id IS ?1"
+    } else {
+        "SELECT COALESCE(MIN(sort_order), 0), COALESCE(MAX(sort_order), 0) FROM requests WHERE collection_id IS ?1"
+    };
+    let (min, max): (i64, i64) =
+        conn.query_row(query, params![parent], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    if min < i32::MIN as i64 || max >= i32::MAX as i64 {
+        normalize_sort_orders(conn)?;
+        let max: i64 = conn.query_row(query, params![parent], |row| row.get(1))?;
+        return i32::try_from(max + 1)
+            .map_err(|_| DbError::Serialization("Too many sibling records".into()));
+    }
+    Ok((max + 1).max(1) as i32)
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self, DbError> {
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
+        )?;
         let db = Database { conn };
         db.migrate()?;
         Ok(db)
@@ -346,13 +394,19 @@ impl Database {
             }
         }
 
+        normalize_extreme_sort_orders(&transaction)?;
+        let normalized_order = transaction.query_row(
+            "SELECT sort_order FROM collections WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
         transaction.commit()?;
         Ok(crate::models::Collection {
             id,
             name: imported.name.clone(),
             description: imported.description.clone(),
             parent_id,
-            sort_order: imported.sort_order,
+            sort_order: normalized_order,
             created_at,
             updated_at: now,
         })
@@ -374,11 +428,7 @@ impl Database {
     ) -> Result<crate::models::Collection, DbError> {
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().to_rfc3339();
-        let sort_order: i32 = self.conn.query_row(
-            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM collections WHERE parent_id IS ?1",
-            params![parent_id],
-            |row| row.get(0),
-        )?;
+        let sort_order = next_sort_order(&self.conn, true, parent_id)?;
         self.conn.execute(
             "INSERT INTO collections (id, name, description, parent_id, sort_order, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, name, description, parent_id, sort_order, now, now],
@@ -429,11 +479,7 @@ impl Database {
         }
 
         let now = chrono::Utc::now().to_rfc3339();
-        let sort_order: i32 = self.conn.query_row(
-            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM collections WHERE parent_id IS ?1",
-            params![parent_id],
-            |row| row.get(0),
-        )?;
+        let sort_order = next_sort_order(&self.conn, true, parent_id)?;
         self.conn.execute(
             "UPDATE collections SET parent_id = ?2, sort_order = ?3, updated_at = ?4 WHERE id = ?1",
             params![id, parent_id, sort_order, now],
@@ -561,6 +607,22 @@ impl Database {
 
     pub fn clear_history(&self) -> Result<(), DbError> {
         self.conn.execute("DELETE FROM history", [])?;
+        // The deletion is committed. A checkpoint transfers the scrubbed pages back to
+        // the database and truncates old WAL frames that may still contain history.
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .map_err(|error| {
+                DbError::Io(format!(
+                    "History was deleted, but SQLite WAL cleanup failed: {error}"
+                ))
+            })?;
+        if busy != 0 {
+            return Err(DbError::Io(
+                "History was deleted, but SQLite WAL cleanup is busy. Close other database readers and retry."
+                    .into(),
+            ));
+        }
         Ok(())
     }
 
@@ -677,11 +739,7 @@ impl Database {
     ) -> Result<crate::models::SavedRequest, DbError> {
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().to_rfc3339();
-        let sort_order: i32 = self.conn.query_row(
-            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM requests WHERE collection_id = ?1",
-            params![collection_id],
-            |row| row.get(0),
-        )?;
+        let sort_order = next_sort_order(&self.conn, false, Some(collection_id))?;
         self.conn.execute(
             "INSERT INTO requests (id, collection_id, name, method, url, headers, params, body_type, body, auth_type, auth_config, pre_request_script, test_script, settings, sort_order, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
@@ -735,11 +793,7 @@ impl Database {
 
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().to_rfc3339();
-        let sort_order: i32 = transaction.query_row(
-            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM collections WHERE parent_id IS NULL",
-            [],
-            |row| row.get(0),
-        )?;
+        let sort_order = next_sort_order(&transaction, true, None)?;
         transaction.execute(
             "INSERT INTO collections (id, name, description, parent_id, sort_order, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, name, description, Option::<String>::None, sort_order, now, now],
@@ -952,11 +1006,7 @@ impl Database {
 
     pub fn move_request(&self, id: &str, collection_id: &str) -> Result<(), DbError> {
         let now = chrono::Utc::now().to_rfc3339();
-        let sort_order: i32 = self.conn.query_row(
-            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM requests WHERE collection_id = ?1",
-            params![collection_id],
-            |row| row.get(0),
-        )?;
+        let sort_order = next_sort_order(&self.conn, false, Some(collection_id))?;
         self.conn.execute(
             "UPDATE requests SET collection_id = ?2, sort_order = ?3, updated_at = ?4 WHERE id = ?1",
             params![id, collection_id, sort_order, now],

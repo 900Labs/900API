@@ -1,6 +1,5 @@
 <script lang="ts">
   import { invoke } from '../../lib/tauri'
-  import { save } from '@tauri-apps/plugin-dialog'
   import { BookOpen, Download, FileCode, ChevronDown, ChevronRight } from '@lucide/svelte'
 
   type KeyValue = { key: string; value: string; enabled: boolean }
@@ -57,13 +56,11 @@
     try {
       const doc = docs[selectedDocIndex]
       const markdown = await invoke<string>('docs_to_markdown', { doc })
-      const filePath = await save({
-        defaultPath: `${doc.collection_name.replace(/\s+/g, '_')}_api.md`,
-        filters: [{ name: 'Markdown', extensions: ['md'] }],
+      await invoke('save_text_export', {
+        kind: 'markdown',
+        suggestedName: `${doc.collection_name.replace(/\s+/g, '_')}_api.md`,
+        content: markdown,
       })
-      if (filePath) {
-        await invoke('write_text_file', { path: filePath, content: markdown })
-      }
     } catch (e) {
       error = String(e)
     }
@@ -75,13 +72,11 @@
     try {
       const doc = docs[selectedDocIndex]
       const html = await invoke<string>('docs_to_html', { doc })
-      const filePath = await save({
-        defaultPath: `${doc.collection_name.replace(/\s+/g, '_')}_api.html`,
-        filters: [{ name: 'HTML', extensions: ['html'] }],
+      await invoke('save_text_export', {
+        kind: 'html',
+        suggestedName: `${doc.collection_name.replace(/\s+/g, '_')}_api.html`,
+        content: html,
       })
-      if (filePath) {
-        await invoke('write_text_file', { path: filePath, content: html })
-      }
     } catch (e) {
       error = String(e)
     }

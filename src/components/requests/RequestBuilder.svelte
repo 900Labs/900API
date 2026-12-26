@@ -1,13 +1,12 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { isPrivateSession } from '../../lib/privacy'
+  import { isPrivateSession, privateSession as privateSessionStore } from '../../lib/privacy'
   import { SvelteMap } from 'svelte/reactivity'
-  import { authTypes, bodyTypes, configTabs, createRestDraft, methods, REST_DRAFT_STORAGE_KEY, restDraftFields, restoreRestDrafts, serializeRestDrafts, type AuthType, type BodyType, type HttpMethod, type KeyValue, type RestDraft } from '../../lib/restDraftStorage'
+  import { authTypes, bodyTypes, configTabs, createRestDraft, methods, REST_DRAFT_STORAGE_KEY, restDraftFields, restoreRestDrafts, serializeRestDrafts, persistRestDraftSnapshot, isSensitiveCredentialKey, type AuthType, type BodyType, type HttpMethod, type KeyValue, type RestDraft } from '../../lib/restDraftStorage'
   import Welcome from '../workspace/Welcome.svelte'
   import { t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
   import { buildCurl } from '../../lib/curlExport'
-  import { save } from '@tauri-apps/plugin-dialog'
   import {
     Code2,
     Copy,
@@ -25,7 +24,7 @@
     Upload,
     X,
   } from '@lucide/svelte'
-  import { activeEnvironmentStore, loadRequestStore, type SavedRequestData } from '../../lib/stores'
+  import { activeEnvironmentStore, loadRequestStore, requestSelection, type SavedRequestData } from '../../lib/stores'
 
   type CodeLanguage = 'curl' | 'fetch' | 'python' | 'go'
   type ResponseTab = 'body' | 'headers' | 'examples' | 'compare'
@@ -330,7 +329,7 @@
   let authToken = $state('')
   let authApiKey = $state('')
   let authKeyName = $state('')
-  let authKeyIn = $state<'header' | 'query'>('header')
+  let authKeyIn = $state<string>('header')
   let oauth2AccessToken = $state('')
   let oauth2TokenType = $state('Bearer')
   let oauth2RefreshToken = $state('')
@@ -381,6 +380,7 @@
   let codeLanguage = $state<CodeLanguage>('curl')
   let responseExamples = $state<ResponseExample[]>([])
   let responseExamplesLoading = $state(false)
+  let responseExamplesGeneration = 0
   let responseExamplesError = $state<string | null>(null)
   let showSaveExampleDialog = $state(false)
   let responseExampleName = $state('')
@@ -468,7 +468,7 @@
       ...defaults,
       ...source,
       auth_type: asAuthType(source.auth_type),
-      api_key_in: source.api_key_in === 'query' ? 'query' : 'header',
+      api_key_in: typeof source.api_key_in === 'string' ? source.api_key_in : 'header',
       oauth2_token_type: source.oauth2_token_type || defaults.oauth2_token_type,
       aws_region: source.aws_region || defaults.aws_region,
       aws_service: source.aws_service || defaults.aws_service,
@@ -614,9 +614,13 @@
     loading = draft.loading
     scriptExecutionMessage = draft.scriptExecutionMessage
     currentDirty = draft.dirty
+    responseExamplesGeneration++
     responseExamples = []
+    responseExamplesLoading = false
     responseExamplesError = null
+    showSaveExampleDialog = false
     responseActionMessage = null
+    if (responseTab === 'examples' || responseTab === 'compare') void loadResponseExamples()
   }
 
   function switchRequestTab(tabId: string) {
@@ -866,8 +870,15 @@
     void invoke('cancel_rest_request', { requestId: attempt.id }).catch(() => {})
   }
 
+  function guardApiKeyLocation(): boolean {
+    if (authType !== 'api_key' || authKeyIn === 'header' || authKeyIn === 'query') return false
+    configTab = 'auth'
+    error = 'Choose Header or Query Param for the API key before sending, saving, or generating code.'
+    return true
+  }
+
   async function sendRequest() {
-    if (loading || !url.trim() || showSaveDialog) return
+    if (loading || !url.trim() || showSaveDialog || guardApiKeyLocation()) return
     const tabId = activeRequestTabId
     const rows = activeUploads
     if (pendingPicker?.tabId === tabId) { configTab = 'body'; return }
@@ -1040,15 +1051,13 @@
     if (!response) return
     responseActionMessage = null
     try {
-      const path = await save({
-        defaultPath: `response-${response.status}.${responseFileExtension()}`,
-        filters: [
-          { name: 'Response body', extensions: [responseFileExtension()] },
-          { name: 'All files', extensions: ['*'] },
-        ],
+      const extension = responseFileExtension()
+      const path = await invoke<string | null>('save_text_export', {
+        kind: extension === 'txt' ? 'response_text' : `response_${extension}`,
+        suggestedName: `response-${response.status}.${extension}`,
+        content: response.body,
       })
       if (!path) return
-      await invoke('write_text_file', { path, content: response.body })
       responseActionMessage = 'Response body exported.'
     } catch (e) {
       responseActionMessage = String(e)
@@ -1067,22 +1076,29 @@
   }
 
   async function loadResponseExamples() {
-    if (!currentRequestId) {
+    const generation = ++responseExamplesGeneration
+    const tabId = activeRequestTabId
+    const requestId = currentRequestId
+    if (!requestId) {
       responseExamples = []
       responseCompareExampleId = ''
+      responseExamplesLoading = false
       return
     }
     responseExamplesLoading = true
     responseExamplesError = null
+    const current = () => generation === responseExamplesGeneration && tabId === activeRequestTabId && requestId === currentRequestId
     try {
-      responseExamples = await invoke<ResponseExample[]>('list_response_examples', { requestId: currentRequestId })
-      if (!responseExamples.some((example) => example.id === responseCompareExampleId)) {
-        responseCompareExampleId = responseExamples[0]?.id ?? ''
+      const examples = await invoke<ResponseExample[]>('list_response_examples', { requestId })
+      if (!current()) return
+      responseExamples = examples
+      if (!examples.some((example) => example.id === responseCompareExampleId)) {
+        responseCompareExampleId = examples[0]?.id ?? ''
       }
     } catch (e) {
-      responseExamplesError = String(e)
+      if (current()) responseExamplesError = String(e)
     } finally {
-      responseExamplesLoading = false
+      if (current()) responseExamplesLoading = false
     }
   }
 
@@ -1094,31 +1110,47 @@
 
   async function saveResponseExample() {
     if (!response || !currentRequestId || !responseExampleName.trim()) return
+    const tabId = activeRequestTabId
+    const requestId = currentRequestId
+    const generation = ++responseExamplesGeneration
+    responseExamplesLoading = false
     responseExamplesError = null
+    const current = () => generation === responseExamplesGeneration && tabId === activeRequestTabId && requestId === currentRequestId
     try {
       const saved = await invoke<ResponseExample>('create_response_example', {
-        requestId: currentRequestId,
-        name: responseExampleName.trim(),
-        response,
+        requestId, name: responseExampleName.trim(), response,
       })
+      if (!current()) {
+        if (tabId === activeRequestTabId && requestId === currentRequestId) void loadResponseExamples()
+        return
+      }
       responseExamples = [saved, ...responseExamples.filter((example) => example.id !== saved.id)]
       responseCompareExampleId = saved.id
       responseTab = 'examples'
       showSaveExampleDialog = false
       responseActionMessage = 'Response example saved.'
     } catch (e) {
-      responseExamplesError = String(e)
+      if (current()) responseExamplesError = String(e)
     }
   }
 
   async function deleteResponseExample(id: string) {
+    const tabId = activeRequestTabId
+    const requestId = currentRequestId
+    const generation = ++responseExamplesGeneration
+    responseExamplesLoading = false
     responseExamplesError = null
+    const current = () => generation === responseExamplesGeneration && tabId === activeRequestTabId && requestId === currentRequestId
     try {
       await invoke('delete_response_example', { id })
+      if (!current()) {
+        if (tabId === activeRequestTabId && requestId === currentRequestId) void loadResponseExamples()
+        return
+      }
       responseExamples = responseExamples.filter((example) => example.id !== id)
       if (responseCompareExampleId === id) responseCompareExampleId = responseExamples[0]?.id ?? ''
     } catch (e) {
-      responseExamplesError = String(e)
+      if (current()) responseExamplesError = String(e)
     }
   }
 
@@ -1483,13 +1515,13 @@
   }
 
   function openCodeDialog() {
-    if (guardUploadExport()) return
+    if (guardApiKeyLocation() || guardUploadExport()) return
     codeLanguage = 'curl'
     showCodeDialog = true
   }
 
   function copyCurl() {
-    if (guardUploadExport()) return
+    if (guardApiKeyLocation() || guardUploadExport()) return
     try {
       curlError = null
       navigator.clipboard.writeText(buildCurlCommand()).catch((e) => { curlError = String(e) })
@@ -1518,7 +1550,7 @@
       authToken: normalizedAuth.token,
       authApiKey: normalizedAuth.api_key,
       authKeyName: normalizedAuth.api_key_name,
-      authKeyIn: normalizedAuth.api_key_in === 'query' ? 'query' : 'header',
+      authKeyIn: normalizedAuth.api_key_in,
       oauth2AccessToken: normalizedAuth.oauth2_access_token,
       oauth2TokenType: normalizedAuth.oauth2_token_type || 'Bearer',
       oauth2RefreshToken: normalizedAuth.oauth2_refresh_token,
@@ -1798,7 +1830,7 @@
       authToken: normalizedAuth.token,
       authApiKey: normalizedAuth.api_key,
       authKeyName: normalizedAuth.api_key_name,
-      authKeyIn: normalizedAuth.api_key_in === 'query' ? 'query' : 'header',
+      authKeyIn: normalizedAuth.api_key_in,
       oauth2AccessToken: normalizedAuth.oauth2_access_token,
       oauth2TokenType: normalizedAuth.oauth2_token_type || 'Bearer',
       oauth2RefreshToken: normalizedAuth.oauth2_refresh_token,
@@ -1848,7 +1880,7 @@
   }
 
   async function openSaveDialog() {
-    if (guardUploadExport()) return
+    if (guardApiKeyLocation() || guardUploadExport()) return
     const originId = activeRequestTabId
     try {
       collections = await invoke<Collection[]>('list_collections')
@@ -1865,7 +1897,7 @@
   }
 
   function saveOrPrompt() {
-    if (guardUploadExport()) return
+    if (guardApiKeyLocation() || guardUploadExport()) return
     if (savingRequest || showSaveDialog) return
     if (currentRequestId && currentCollectionId && saveName.trim()) {
       saveCollectionId = currentCollectionId
@@ -1876,7 +1908,7 @@
   }
 
   async function saveRequest() {
-    if (guardUploadExport()) return
+    if (guardApiKeyLocation() || guardUploadExport()) return
     if (savingRequest || !saveName.trim() || (!saveCollectionId && !newCollectionName.trim())) return
     savingRequest = true
     saveError = null
@@ -1987,10 +2019,29 @@
   }
 
   let storageWarning = $state<string | null>(null)
+  let initialRecoveryStored = true
+  let recoveryWarningPending = false
 
   try {
-    const restored = restoreRestDrafts(isPrivateSession() ? null : window.localStorage.getItem(REST_DRAFT_STORAGE_KEY))
-    if (restored.invalid) storageWarning = 'Some REST draft data could not be restored.'
+    const raw = isPrivateSession() ? null : window.localStorage.getItem(REST_DRAFT_STORAGE_KEY)
+    const restored = restoreRestDrafts(raw)
+    if (raw !== null && restored.session) {
+      const migrated = persistRestDraftSnapshot(window.localStorage, serializeRestDrafts(restored.session))
+      if (!migrated.saved) {
+        initialRecoveryStored = false
+        recoveryWarningPending = true
+        storageWarning = migrated.invalidated
+        ? 'Draft recovery could not be stored. The old recovery copy was removed.'
+        : 'Draft recovery could not be updated or removed. Old data may remain on this device.'
+      }
+    } else if (raw !== null) {
+      try { window.localStorage.removeItem(REST_DRAFT_STORAGE_KEY) } catch {
+        initialRecoveryStored = false
+        recoveryWarningPending = true
+        storageWarning = 'Old draft recovery data could not be removed from this device.'
+      }
+    }
+    if (restored.invalid && !recoveryWarningPending) storageWarning = 'Some REST draft data could not be restored.'
     if (restored.session) {
       const { tabs, activeTabId } = restored.session
       const restoredTabs = tabs.map((draft) => ({ ...draft, ...emptyResponse }))
@@ -2016,18 +2067,30 @@
     for (const rows of uploads.values()) for (const row of rows) releaseUpload(row.token)
   })
 
-  let previousDraftSnapshot = isPrivateSession() ? '' : serializeRequestTabs()
+  let previousDraftSnapshot = isPrivateSession() || !initialRecoveryStored ? '' : serializeRequestTabs()
   $effect.pre(() => {
     if (isPrivateSession()) return
     const snapshot = serializeRequestTabs()
     if (snapshot === previousDraftSnapshot) return
-    previousDraftSnapshot = snapshot
     try {
-      window.localStorage.setItem(REST_DRAFT_STORAGE_KEY, snapshot)
-      storageWarning = null
+      const result = persistRestDraftSnapshot(window.localStorage, snapshot)
+      if (result.saved) {
+        previousDraftSnapshot = snapshot
+        storageWarning = null
+      } else {
+        previousDraftSnapshot = ''
+        storageWarning = result.invalidated
+          ? 'Draft recovery could not be saved. The old recovery copy was removed. Save your changes to a collection before quitting.'
+          : 'Draft recovery could not be saved or removed. An older copy may remain on this device.'
+      }
     } catch {
-      storageWarning = 'REST drafts could not be stored on this device. Save your changes to a collection before quitting.'
+      storageWarning = 'Draft recovery storage is unavailable. An older copy may remain on this device.'
     }
+  })
+
+  $effect(() => {
+    void activeRequestTabId
+    requestSelection.invalidate()
   })
 
   const unsubLoad = loadRequestStore.subscribe((data) => {
@@ -2081,6 +2144,10 @@
     }
   })
 </script>
+
+{#if !$privateSessionStore && (authType !== 'none' || headers.some(row => isSensitiveCredentialKey(row.key)) || params.some(row => isSensitiveCredentialKey(row.key)))}
+  <p class="border-b border-border bg-surface px-3 py-1 text-xs text-text-muted">Draft recovery clears recognized credential fields. Use variables or re-enter credentials after restarting.</p>
+{/if}
 
 {#if storageWarning}
   <p role="alert" class="border-b border-border bg-surface px-3 py-2 text-sm text-warning">{storageWarning}</p>
@@ -2398,10 +2465,16 @@
               <div class="flex gap-2">
                 <input type="text" class="flex-1 rounded border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent" placeholder="Key name" bind:value={authKeyName} oninput={markDirty} />
                 <select class="rounded border border-border bg-surface px-3 py-2 text-sm" bind:value={authKeyIn} onchange={markDirty}>
+                  {#if authKeyIn !== 'header' && authKeyIn !== 'query'}
+                    <option value={authKeyIn} disabled>Choose location</option>
+                  {/if}
                   <option value="header">Header</option>
                   <option value="query">Query Param</option>
                 </select>
               </div>
+              {#if authKeyIn !== 'header' && authKeyIn !== 'query'}
+                <p role="alert" class="text-xs text-error">Choose Header or Query Param before sending, saving, or generating code.</p>
+              {/if}
               <input type="password" class="w-full rounded border border-border bg-surface px-3 py-2 text-sm font-mono outline-none focus:border-accent" placeholder="API Key value" bind:value={authApiKey} list="env-variable-suggestions" oninput={markDirty} />
             </div>
           {:else if authType === 'o_auth2'}
@@ -2520,8 +2593,8 @@
                 <input type="checkbox" class="accent-accent" bind:checked={settingsVerifySsl} onchange={markDirty} />
               </label>
               <label class="flex items-center justify-between gap-4 rounded border border-border bg-bg px-3 py-2">
-                <span class="text-sm">Use local cookie jar {#if isPrivateSession()}<span class="text-text-muted">(bypassed in shared-computer mode)</span>{/if}</span>
-                <input type="checkbox" class="accent-accent" checked={settingsUseCookieJar && !isPrivateSession()} disabled={isPrivateSession()} onchange={(event) => { settingsUseCookieJar = event.currentTarget.checked; markDirty() }} />
+                <span class="text-sm">Use local cookie jar {#if $privateSessionStore}<span class="text-text-muted">(bypassed in shared-computer mode)</span>{/if}</span>
+                <input type="checkbox" class="accent-accent" checked={settingsUseCookieJar && !$privateSessionStore} disabled={$privateSessionStore} onchange={(event) => { settingsUseCookieJar = event.currentTarget.checked; markDirty() }} />
               </label>
             </div>
           </div>

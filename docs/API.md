@@ -50,6 +50,8 @@ const response = await invoke<ResponseData>('send_request', {
 
 `config.settings` controls request runtime behavior. Defaults are a 120000 ms request timeout, 30000 ms connect timeout, redirects enabled, SSL verification enabled, no proxy, and no shared local cookie jar. Setting `use_cookie_jar: true` opts into an in-memory app-local cookie jar shared by cookie-enabled REST requests during the current app session.
 
+Desktop and CLI response bodies are limited to 50 MiB after decoding. Variable expansion is limited to 32 MiB of output and 160 MiB of work.
+
 When redirect following is enabled, same-origin redirects can be followed. Cross-origin redirects are followed only for plain GET and HEAD requests without credentials, custom headers, query data, a body, or a cookie jar. Sensitive requests return the redirect response so the caller can decide how to proceed. HTTPS downgrades also return the redirect response.
 
 The desktop command reserves `GET 900api://local-example/hello` for the built-in REST exercise. It sends HTTP to a temporary `127.0.0.1` listener on an OS-assigned port and returns a fixed `200 OK` JSON response. The example uses a dedicated HTTP client and skips configured headers, parameters, body, authentication, cookies, proxies, and redirects. A saved example keeps the reserved address, and each send starts its own listener. The CLI accepts ordinary HTTP and HTTPS API addresses for collection runs.
@@ -78,7 +80,7 @@ Multipart sends accept one to eight files and a JSON array of text fields in `co
 
 The total file limit is 16 MiB per send. The native session can hold 64 selections and 64 MiB in total. The editor blocks Send while a selection or replacement is pending. The same selection can be sent again before release or reset. Release returns whether the token existed. A stale selection must be replaced through the picker.
 
-For multipart bodies, the encoder supplies the boundary and wire length. When redirects are enabled, the client retains one copy of the encoded form to replay on same-origin 307 and 308 responses. With redirects disabled, it streams the original form. The file size limit applies before multipart encoding.
+For multipart bodies, the encoder supplies the boundary and wire length. With redirects enabled, the encoded form is limited to 32 MiB per request and 64 MiB across active requests for same-origin 307 and 308 replay. With redirects disabled, the original form streams without this replay buffer. The 16 MiB file limit still applies.
 
 ### `reset_private_session`
 
@@ -86,7 +88,7 @@ For multipart bodies, the encoder supplies the boundary and wire length. When re
 await invoke('reset_private_session', { clearHistory: true })
 ```
 
-The native command cancels pending REST requests and Test Runner runs, invalidates file selections, replaces the cookie jar and prevents older REST or GraphQL replies from writing history. Only `clearHistory: true` deletes existing history. A history deletion error is reported after pending work has been cancelled. The caller separately removes WebView recovery and selection data, attempts to persist the mode and reloads only when reset succeeds. Saved workspace records remain intact.
+The native command cancels pending REST requests and Test Runner runs, stops session WebSocket and SSE connections and mock servers, revokes Git trust, invalidates file selections and pending backup restores, replaces the cookie jar and prevents older REST or GraphQL replies from writing history. Only `clearHistory: true` deletes existing history. A history deletion error is reported after pending work has been cancelled. The caller separately removes WebView recovery and selection data, attempts to persist the mode and reloads only when reset succeeds. Saved workspace records remain intact.
 
 ### `prepare_rest_request` and `cancel_rest_request`
 
@@ -243,7 +245,7 @@ await invoke('delete_environment', { id: 'uuid-here' })
 ```
 
 ### `list_history`
-Returns recent request history, including response size and the original request snapshot used for replay.
+Returns recent request history, including response size and a filtered request snapshot used for replay.
 
 ```typescript
 const history = await invoke<HistoryEntry[]>('list_history', { limit: 100 })
@@ -254,7 +256,7 @@ const history = await invoke<HistoryEntry[]>('list_history', { limit: 100 })
 
 **Returns:** `HistoryEntry[]` with `id`, `method`, `url`, `status`, `time_ms`, `size_bytes`, `request_snapshot`, and `created_at`.
 
-`request_snapshot` is a JSON-serialized `RequestConfig` captured before active environment variables are resolved. The REST workbench uses it to reopen history entries with headers, params, body, and auth intact while preserving `{{variable}}` placeholders.
+The stored URL and REST snapshot retain variable references where possible. Known credential fields and sensitive URL or parameter values are removed or disabled, so replay can require credentials again. Scrubbing is not comprehensive. Request bodies, unrecognized names and older history can still contain sensitive data. History recording can be skipped if a safe snapshot cannot be prepared.
 
 ### `clear_history`
 Clears all request history.
@@ -399,28 +401,31 @@ await invoke('update_environment', {
 })
 ```
 
-### `export_collection`
-Exports a collection, all requests, saved request scripts, request settings, and saved response examples to a 900API JSON file.
+### `export_collection` and `export_openapi`
+
+Each command takes a collection ID and opens a native save dialog. Cancellation returns `null`. A successful export returns the selected path. The destination must be a new file under the home directory with an existing parent. Existing files are not replaced.
 
 ```typescript
-await invoke('export_collection', { collectionId: 'uuid', path: '/path/to/export.json' })
+const collectionPath = await invoke<string | null>('export_collection', { collectionId: 'uuid' })
+const openApiPath = await invoke<string | null>('export_openapi', { collectionId: 'uuid' })
 ```
 
-### `export_openapi`
-Exports a collection and all its requests to an OpenAPI 3.0.3 JSON file.
+The 900API export includes requests, scripts, settings and response examples. OpenAPI output contains supported request details and authentication schemes.
+
+### `import_selected_collection`
+
+The native picker selects a 900API, Postman or OpenAPI file under the home directory. The command accepts no path and returns `null` on cancellation. It reads at most 64 MiB. A successful result contains collection information, a request count, an optional environment and warnings. An existing portable collection ID is replaced in one transaction. Other imports create a collection. Postman variables can create a separate environment. Review warnings and imported credentials before use.
 
 ```typescript
-await invoke('export_openapi', { collectionId: 'uuid', path: '/path/to/openapi.json' })
+type PostmanImportResult = Collection & {
+  request_count: number
+  environment: { id: string; name: string } | null
+  warnings: string[]
+}
+const result = await invoke<PostmanImportResult | null>('import_selected_collection')
 ```
 
-Exported OpenAPI docs include collection title/description, request paths and methods, query/header parameters, JSON/form/raw request bodies, and supported auth schemes as OpenAPI security schemes. 900API path variables such as `{{id}}` are exported as OpenAPI path variables such as `{id}`.
-
-### `import_collection_file`
-Imports a collection from a 900API JSON file with all requests and saved response examples. An existing portable collection ID is replaced in one transaction. A missing or new portable ID creates a new collection.
-
-```typescript
-const collection = await invoke<Collection>('import_collection_file', { path: '/path/to/import.json' })
-```
+Postman authentication can inherit from a folder or collection. An omitted API key location defaults to a header. An invalid location is reported and does not become a header. The summary also reports unsupported content. Imported scripts and credentials should be reviewed before sending.
 
 ### `run_test_script`
 Runs a JavaScript test script in a bounded QuickJS worker with access to `api900.response`. The runtime has no APIs for filesystem, network, DOM, module loading, or process management.
@@ -449,52 +454,33 @@ Use `test(name, condition)` with a boolean or synchronous callback. A failed ass
 - `api900.response.body`  -  response body (string)
 - `api900.response.headers`  -  response headers (JSON string)
 
-### `export_workspace_backup` and `restore_workspace_backup`
+### Workspace backup commands
 
-Both commands accept an absolute file path under the user's home directory. The parent must exist and the file cannot be a symbolic link. Invoke restore only after the user confirms the selected file.
+`export_workspace_backup` opens a native save dialog and returns counts and the saved path, or `null` on cancellation. It creates a new file and does not overwrite an existing destination.
+
+`choose_workspace_backup` opens a native picker and validates the selected file. It returns `null` on cancellation or an object containing a display path and a token. After confirmation, pass the token to `restore_workspace_backup`. Use `discard_workspace_backup` if the user cancels confirmation. A token is bound to the selecting window and session, expires after five minutes and can be consumed once. A reset invalidates it.
 
 ```typescript
 type BackupCounts = { collections: number; requests: number; examples: number; environments: number }
-const saved = await invoke<BackupCounts>('export_workspace_backup', { path })
-const restored = await invoke<BackupCounts>('restore_workspace_backup', { path })
-```
-
-The version 1 JSON document has `format: "900api-workspace-backup"` and four record arrays named like the counts. Collections include folders. Export can replace a valid backup but refuses an unrelated existing file. Restore validates the file and inserts copies with fresh IDs in one transaction. Colliding root and environment names get a numbered suffix after the first `(restored)` copy. Limits are 64 MiB, 100,000 records in total, and 128 collection levels. Files contain plaintext values, including credentials.
-
-### `import_postman`
-
-Import a Postman v2.1 collection JSON file from an absolute path under the user's home directory. The result extends the top-level collection fields.
-
-```typescript
-type PostmanImportResult = Collection & {
-  request_count: number
-  environment: { id: string; name: string } | null
-  warnings: string[]
+const saved = await invoke<(BackupCounts & { path: string }) | null>('export_workspace_backup')
+const selected = await invoke<{ token: string; path: string } | null>('choose_workspace_backup')
+if (selected) {
+  const restored = await invoke<BackupCounts>('restore_workspace_backup', { token: selected.token })
 }
-const result = await invoke<PostmanImportResult>('import_postman', { path })
 ```
 
-Collection variables, including disabled ones, create a separate environment in the same transaction. The caller chooses whether to activate it. Basic, Bearer, and API key authentication inherit from the nearest folder or collection unless overridden. Explicit `noauth` clears inheritance. Missing or blank Basic, Bearer and API key fields and invalid API key locations produce request-specific warnings without including credential values. An omitted API key location defaults to the header. Variable references remain intact. Raw URLs and text form fields are supported. The summary identifies flattened folders and omitted content, including unsupported methods, file parts, scripts, examples, and unsupported authentication.
+The version 1 backup contains collections, requests, examples and environments in plaintext. Restore inserts copies with fresh IDs in one transaction. Limits are 64 MiB, 100,000 records and 128 collection levels. If restore fails after the token is consumed, select the file again.
 
-### `import_openapi`
-Imports an OpenAPI 3.x or Swagger 2.0 document, creating a new collection with all operations as requests.
+### `get_session_service_generation`
 
-```typescript
-const collection = await invoke<Collection>('import_openapi', { path: '/path/to/openapi.yaml' })
-```
-
-**Parameters:**
-- `path: string`  -  path to an OpenAPI/Swagger JSON, YAML, or YML file
-
-**Returns:** `Collection` with all imported operations
-
-The importer resolves local `$ref` references for common parameters, request bodies, schemas, and security schemes. It imports servers, path variables, query/header parameters, sample JSON/form/raw request bodies, and API key/basic/bearer/OAuth2 auth placeholders. Unsupported OpenAPI extensions are ignored rather than executed.
+Read the current session generation when starting a WebSocket, SSE stream or mock server. Pass that number as `serviceGeneration`. The client also abandons the operation if reset starts during the lookup. The native command rejects a stale generation.
 
 ### `ws_connect`
 Connects to a WebSocket server. Emits `ws-{id}-state` and `ws-{id}-message` events.
 
 ```typescript
-await invoke('ws_connect', { id: 'uuid', url: 'wss://echo.websocket.org' })
+const serviceGeneration = await invoke<number>('get_session_service_generation')
+await invoke('ws_connect', { serviceGeneration, id: 'uuid', url: 'wss://echo.websocket.org' })
 ```
 
 ### `ws_send`
@@ -522,7 +508,8 @@ const state = await invoke<WsConnectionState>('ws_get_state', { id: 'uuid' })
 Connects to a Server-Sent Events endpoint. Emits `sse-{id}-state` and `sse-{id}-event` events.
 
 ```typescript
-await invoke('sse_connect', {
+const serviceGeneration = await invoke<number>('get_session_service_generation')
+await invoke('sse_connect', { serviceGeneration,
   id: 'uuid',
   url: 'https://api.example.com/events',
   headers: [{ key: 'Authorization', value: 'Bearer token', enabled: true }]
@@ -590,7 +577,8 @@ Auth is applied automatically by the HTTP engine when sending requests. The `Aut
 Starts a local mock server with defined routes. By default, servers bind to `127.0.0.1` and do not enable permissive CORS. LAN binding and permissive CORS must be explicitly requested.
 
 ```typescript
-await invoke('mock_start', {
+const serviceGeneration = await invoke<number>('get_session_service_generation')
+await invoke('mock_start', { serviceGeneration,
   config: {
     port: 3001,
     bind_host: '127.0.0.1',
@@ -637,19 +625,16 @@ Returns a list of running mock server ports.
 const ports = await invoke<number[]>('mock_list_servers')
 ```
 
-### `sync_set_config`
-Configures the git sync directory and author info. The config is persisted in local app data and reloaded on desktop startup.
+### `sync_choose_and_trust_directory` and `sync_set_config`
+
+The native picker and confirmation establish trust for one selected directory during the current app session. Cancellation returns `null`. The configuration may remain stored, but a saved directory alone does not grant trust on the next launch. `sync_set_config` accepts configuration only for the trusted directory.
 
 ```typescript
-await invoke('sync_set_config', {
-  config: {
-    directory: '/path/to/repo',
-    auto_sync: false,
-    author_name: 'John Doe',
-    author_email: 'john@example.com'
-  }
-})
+const config = await invoke<SyncConfig | null>('sync_choose_and_trust_directory')
+if (config) await invoke('sync_set_config', { config })
 ```
+
+Review the directory and its Git configuration before trusting it. Git may use configured helpers, hooks and remotes. The trust prompt does not inspect or sandbox that configuration.
 
 ### `sync_get_config`
 Returns the current sync configuration.
@@ -667,7 +652,7 @@ const path = await invoke<string>('sync_export_collection', {
 })
 ```
 
-The command reads the collection, requests, scripts, settings, and response examples from SQLite, writes a `900api.collection/v1` JSON file to the configured sync directory, and returns the file path.
+The command reads the collection, requests, scripts, settings, and response examples from SQLite, writes a new, uniquely named `900api.collection/v1` JSON snapshot to the configured sync directory, and returns the file path.
 
 ### `sync_import_collection`
 Imports a collection file from the configured sync directory into SQLite.
@@ -744,18 +729,15 @@ Converts an ApiDoc to styled HTML string.
 
 Generated HTML escapes collection names, descriptions, endpoint names, URLs, headers, params, body content, and auth labels before rendering.
 
-### `write_text_file`
-Writes text content to a file path. Restricted to an existing parent directory inside the user's home directory. The command rejects path traversal and refuses to write through symbolic links.
+### `save_text_export`
+
+Opens a native save dialog for a response body or generated Markdown or HTML. It accepts a kind, suggested name and content. Cancellation returns `null`. A successful save returns the path of a new file under the home directory. Existing files are not overwritten.
 
 ```typescript
-await invoke('write_text_file', { path: '/path/to/file.md', content: '...' })
+const path = await invoke<string | null>('save_text_export', {
+  kind: 'markdown', suggestedName: 'api.md', content: markdown
+})
 ```
-
-**Parameters:**
-- `path: string`  -  file path; parent directory must exist inside the user's home directory
-- `content: string`  -  text content to write
-
-**Returns:** `void`
 
 ### `plugin_list`
 Lists all installed plugin manifests. Plugin manifests, enabled state, and config values are persisted in local app data. Hook and permission fields are metadata only in this release; 900API does not execute plugin hook code at runtime.

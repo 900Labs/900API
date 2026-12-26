@@ -147,9 +147,13 @@ pub fn import_postman_collection(
     Ok((imported.name, imported.description, imported.requests))
 }
 
-pub fn import_postman_details(path: &Path) -> Result<PostmanImport, ImportError> {
-    let content = std::fs::read_to_string(path)?;
-    let collection: PostmanCollection = serde_json::from_str(&content)?;
+#[cfg(test)]
+fn import_postman_details(path: &Path) -> Result<PostmanImport, ImportError> {
+    parse_postman(&std::fs::read_to_string(path)?)
+}
+
+pub(crate) fn parse_postman(content: &str) -> Result<PostmanImport, ImportError> {
+    let collection: PostmanCollection = serde_json::from_str(content)?;
     let mut warnings = Vec::new();
     if !collection.event.is_empty() {
         warnings.push(
@@ -184,11 +188,18 @@ pub fn import_postman_details(path: &Path) -> Result<PostmanImport, ImportError>
     })
 }
 
-pub fn import_openapi_collection(
+#[cfg(test)]
+fn import_openapi_collection(
     path: &Path,
 ) -> Result<(String, Option<String>, Vec<ImportedRequest>), ImportError> {
-    let content = std::fs::read_to_string(path)?;
-    let document = parse_json_or_yaml(&content)?;
+    parse_openapi(&std::fs::read_to_string(path)?, path)
+}
+
+pub(crate) fn parse_openapi(
+    content: &str,
+    path: &Path,
+) -> Result<(String, Option<String>, Vec<ImportedRequest>), ImportError> {
+    let document = parse_json_or_yaml(content)?;
 
     if document.get("openapi").is_none() && document.get("swagger").is_none() {
         return Err(ImportError::OpenApi(

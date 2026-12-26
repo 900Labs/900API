@@ -26,7 +26,7 @@ export type RestDraft = {
   authToken: string
   authApiKey: string
   authKeyName: string
-  authKeyIn: 'header' | 'query'
+  authKeyIn: string
   oauth2AccessToken: string
   oauth2TokenType: string
   oauth2RefreshToken: string
@@ -122,7 +122,6 @@ const enumFields = {
   method: methods,
   bodyType: bodyTypes,
   authType: authTypes,
-  authKeyIn: ['header', 'query'],
   configTab: configTabs,
 } satisfies Partial<Record<keyof RestDraft, readonly string[]>>
 
@@ -157,12 +156,66 @@ export function restDraftFields(draft: RestDraft): RestDraft {
   return { ...fields, uploadFields: [...fields.uploadFields], headers: copyRows(fields.headers), params: copyRows(fields.params) }
 }
 
+// A complete variable reference is safe to retain; mixed literal/reference values are not.
+export function safeCredentialValue(value: string): string {
+  return /^\{\{[^{}]+\}\}$/.test(value.trim()) ? value : ''
+}
+
+export function isSensitiveCredentialKey(key: string, apiKeyName = ''): boolean {
+  if (apiKeyName.trim() && key.trim().toLowerCase() === apiKeyName.trim().toLowerCase()) return true
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return ['key', 'code', 'sig', 'jwt', 'clientassertion'].includes(normalized) || /auth|cookie|token|secret|password|passwd|apikey|accesskey|privatekey|credential|signature|session|bearer|subscriptionkey/.test(normalized)
+}
+
+export function sanitizeCredentialUrl(url: string, apiKeyName = ''): string {
+  const authoritySafe = url.replace(/(\/\/)([^/?#]*@)/, (_match, prefix: string, authority: string) => {
+    const userinfo = authority.slice(0, -1)
+    const safe = userinfo.split(':').map(safeCredentialValue).join(':')
+    return safe.replace(/:/g, '') ? `${prefix}${safe}@` : prefix
+  })
+  return authoritySafe.replace(/([?&#])([^=&#]+)=([^&#]*)/g, (match, separator: string, key: string, value: string) => {
+    let decoded = key
+    try { decoded = decodeURIComponent(key.replace(/\+/g, ' ')) } catch { /* use the original key */ }
+    return isSensitiveCredentialKey(decoded, apiKeyName) ? `${separator}${key}=${safeCredentialValue(value)}` : match
+  })
+}
+
+const credentialFields = [
+  'authUsername', 'authPassword', 'authToken', 'authApiKey', 'oauth2AccessToken',
+  'oauth2RefreshToken', 'oauth1ConsumerKey', 'oauth1ConsumerSecret', 'oauth1Token',
+  'oauth1TokenSecret', 'awsAccessKeyId', 'awsSecretAccessKey', 'hawkId', 'hawkKey',
+] as const satisfies readonly (keyof RestDraft)[]
+
+export function sanitizeRestDraft(draft: RestDraft): RestDraft {
+  const result = restDraftFields(draft)
+  for (const key of credentialFields) result[key] = safeCredentialValue(result[key])
+  const keyName = result.authType === 'api_key' ? result.authKeyName : ''
+  result.headers = result.headers.map(row => ({ ...row, value: isSensitiveCredentialKey(row.key, keyName) ? safeCredentialValue(row.value) : row.value }))
+  result.params = result.params.map(row => ({ ...row, value: isSensitiveCredentialKey(row.key, keyName) ? safeCredentialValue(row.value) : row.value }))
+  result.url = sanitizeCredentialUrl(result.url, keyName)
+  result.settingsProxyUrl = sanitizeCredentialUrl(result.settingsProxyUrl)
+  // Placeholders apply only to upload-capable body types and binary has at most one.
+  if (result.bodyType !== 'binary' && result.bodyType !== 'form_data') result.uploadFields = []
+  else if (result.bodyType === 'binary') result.uploadFields = result.uploadFields.slice(0, 1).map(() => '')
+  return result
+}
+
+export function persistRestDraftSnapshot(storage: Storage, snapshot: string): { saved: boolean; invalidated: boolean } {
+  try {
+    storage.setItem(REST_DRAFT_STORAGE_KEY, snapshot)
+    return { saved: true, invalidated: true }
+  } catch {
+    try { storage.removeItem(REST_DRAFT_STORAGE_KEY); return { saved: false, invalidated: true } }
+    catch { return { saved: false, invalidated: false } }
+  }
+}
+
 export function serializeRestDrafts(session: RestDraftSession): string {
   return JSON.stringify({
     version: 1,
     activeTabId: session.activeTabId,
     welcomeDismissed: session.welcomeDismissed,
-    tabs: session.tabs.map(restDraftFields),
+    tabs: session.tabs.map(sanitizeRestDraft),
   })
 }
 
@@ -179,7 +232,7 @@ export function restoreRestDrafts(raw: string | null): { session: RestDraftSessi
     for (const tab of data.tabs as unknown[]) {
       if (isRecord(tab) && tab.uploadFields === undefined) tab.uploadFields = []
       if (!isRecord(tab) || !draftKeys.every((key) => isDraftField(key, tab[key], defaults[key]))) continue
-      const draft = restDraftFields(tab as RestDraft)
+      const draft = sanitizeRestDraft(tab as RestDraft)
       if (ids.has(draft.tabId)) continue
       ids.add(draft.tabId)
       tabs.push(draft)

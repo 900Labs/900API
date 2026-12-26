@@ -1,6 +1,6 @@
 <script lang="ts">
   import Sidebar from './components/Sidebar.svelte'
-  import { isPrivateSession } from './lib/privacy'
+  import { privateSession, privacyResetGeneration } from './lib/privacy'
   import AppMenuBar from './components/workspace/AppMenuBar.svelte'
   import CommandPalette, { type CommandAction } from './components/workspace/CommandPalette.svelte'
   import WorkspaceShell from './components/workspace/WorkspaceShell.svelte'
@@ -17,7 +17,7 @@
   import SettingsView from './components/requests/Settings.svelte'
   import PluginManager from './components/requests/PluginManager.svelte'
   import TeamWorkflows from './components/requests/TeamWorkflows.svelte'
-  import { activeEnvironmentStore, loadRequestStore } from './lib/stores'
+  import { activeEnvironmentStore, loadRequestStore, requestSelection } from './lib/stores'
   import { invoke } from './lib/tauri'
   import { latestRefresh } from './lib/latest'
 
@@ -83,6 +83,7 @@
   }
 
   function openRestAndDispatch(name: string) {
+    requestSelection.invalidate()
     activeView = 'requests'
     // The REST editor stays mounted. Check the current tab and pending picker
     // now, before a picker completion or tab switch can change what Send means.
@@ -131,38 +132,47 @@
     return parts.join(' / ') || 'Collection'
   }
 
+  $effect(() => {
+    void activeView
+    void $privacyResetGeneration
+    requestSelection.invalidate()
+    requestOpenError = null
+  })
+
   async function openSavedRequest(id: string) {
+    const selection = requestSelection.begin()
     let request: SavedRequest
     requestOpenError = null
     try {
       request = await invoke<SavedRequest>('get_saved_request', { id })
       if (!request) throw new Error('Saved request no longer exists')
     } catch (e) {
+      if (!requestSelection.isCurrent(selection)) return
       requestOpenError = `Could not open saved request: ${String(e)}`
       return
     }
+    if (!requestSelection.isCurrent(selection)) return
     activeView = 'requests'
-    setTimeout(() => {
-      loadRequestStore.set({
-        id: request.id,
-        collectionId: request.collection_id,
-        name: request.name,
-        method: request.method,
-        url: request.url,
-        headers: request.headers,
-        params: request.params,
-        bodyType: request.body_type,
-        body: request.body,
-        authType: request.auth_type,
-        authConfig: request.auth_config,
-        settings: request.settings || '{}',
-        preRequestScript: request.pre_request_script,
-        testScript: request.test_script,
-      })
-    }, 0)
+    loadRequestStore.set({
+      id: request.id,
+      collectionId: request.collection_id,
+      name: request.name,
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      params: request.params,
+      bodyType: request.body_type,
+      body: request.body,
+      authType: request.auth_type,
+      authConfig: request.auth_config,
+      settings: request.settings || '{}',
+      preRequestScript: request.pre_request_script,
+      testScript: request.test_script,
+    })
   }
 
   function openHistoryEntry(entry: HistoryEntry) {
+    requestSelection.invalidate()
     activeView = 'requests'
     setTimeout(() => {
       window.dispatchEvent(new CustomEvent('900api:open-history', { detail: entry }))
@@ -314,10 +324,14 @@
 
   $effect(() => {
     const unsubscribe = loadRequestStore.subscribe((request) => {
-      if (request) activeView = 'requests'
+      if (request) {
+        requestSelection.invalidate()
+        activeView = 'requests'
+      }
     })
 
     function openCollectionRequest(event: Event) {
+      requestSelection.invalidate()
       if (activeView === 'collections' && (event as CustomEvent<{ collectionId?: string }>).detail?.collectionId) {
         activeView = 'requests'
       }
@@ -363,7 +377,7 @@
   <Sidebar bind:activeView />
   <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
     <AppMenuBar groups={menuGroups} onOpenPalette={() => (showCommandPalette = true)} />
-    {#if isPrivateSession()}<button class="border-b border-border bg-accent/10 px-3 py-1 text-left text-xs text-accent" onclick={() => (activeView = 'settings')}>Shared-computer mode on · Clear session or change mode</button>{/if}
+    {#if $privateSession}<button class="border-b border-border bg-accent/10 px-3 py-1 text-left text-xs text-accent" onclick={() => (activeView = 'settings')}>Shared-computer mode on · Clear session or change mode</button>{/if}
     {#if requestOpenError}
       <div role="alert" class="border-b border-border bg-error/10 px-3 py-2 text-sm text-error">{requestOpenError} <button class="underline" onclick={() => (requestOpenError = null)}>Dismiss</button></div>
     {/if}
@@ -373,15 +387,15 @@
     {#if activeView === 'graphql'}
       <GraphQLBuilder />
     {:else if activeView === 'websocket'}
-      <WebSocketClient />
+      {#key $privacyResetGeneration}<WebSocketClient />{/key}
     {:else if activeView === 'sse'}
-      <SseClient />
+      {#key $privacyResetGeneration}<SseClient />{/key}
     {:else if activeView === 'grpc'}
       <GrpcClient />
     {:else if activeView === 'mock'}
-      <MockServer />
+      {#key $privacyResetGeneration}<MockServer />{/key}
     {:else if activeView === 'sync'}
-      <GitSync />
+      {#key $privacyResetGeneration}<GitSync />{/key}
     {:else if activeView === 'collections'}
       <CollectionTree />
     {:else if activeView === 'environments'}

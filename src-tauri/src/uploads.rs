@@ -161,8 +161,9 @@ impl UploadStore {
                 }
                 let mut total_bytes = 0;
                 let mut parts = Vec::with_capacity(input.files.len());
+                let mut resolver = crate::http::variables::Resolver::new(variables);
                 for file in input.files {
-                    let field = crate::http::variables::resolve_variables(&file.field, variables);
+                    let field = resolver.resolve(&file.field)?;
                     if !safe_field_name(&field) {
                         return Err("Multipart file field names must be nonblank and contain no control characters.".into());
                     }

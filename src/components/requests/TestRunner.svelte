@@ -1,10 +1,13 @@
 <script module lang="ts">
   // Retain private suite edits across tool switches only until this WebView reloads.
   let privateSuites: string | null = null
+  let regularSuites: string | null = null
+  let cachedResetGeneration = 0
 </script>
 
 <script lang="ts">
-  import { isPrivateSession } from '../../lib/privacy'
+  import { isPrivateSession, privateSession, privacyResetGeneration, sanitizeSuiteSnapshot } from '../../lib/privacy'
+  import { get } from 'svelte/store'
   import { invoke } from '../../lib/tauri'
   import { Play, Plus, Trash2, CheckCircle, XCircle, LoaderCircle, FlaskConical, Download } from '@lucide/svelte'
   import { activeEnvironmentStore } from '../../lib/stores'
@@ -129,7 +132,10 @@
 
   function loadPersistedSuites(): TestSuite[] {
     try {
+      const generation = get(privacyResetGeneration)
+      if (generation !== cachedResetGeneration) { privateSuites = null; regularSuites = null; cachedResetGeneration = generation }
       if (isPrivateSession()) return privateSuites === null ? defaultSuites() : JSON.parse(privateSuites)
+      if (regularSuites !== null) return JSON.parse(regularSuites)
       const parsed = JSON.parse(localStorage.getItem(storageKey) || 'null')
       return Array.isArray(parsed) && parsed.length > 0 ? parsed : defaultSuites()
     } catch {
@@ -319,12 +325,13 @@
 
   $effect(() => {
     const snapshot = JSON.stringify(suites)
-    if (isPrivateSession()) {
+    if ($privateSession) {
       privateSuites = snapshot
       return
     }
     try {
-      localStorage.setItem(storageKey, snapshot)
+      regularSuites = snapshot
+      localStorage.setItem(storageKey, sanitizeSuiteSnapshot(snapshot))
     } catch {
       error = 'Test edits could not be saved on this device.'
     }
@@ -338,9 +345,10 @@
 </script>
 
 <div class="flex h-full flex-col">
-  {#if isPrivateSession()}
+  {#if $privateSession}
     <p class="border-b border-border px-3 py-2 text-xs text-text-muted">Test edits stay in this session. Saved test suites will return when you turn off shared-computer mode.</p>
   {/if}
+  {#if !$privateSession}<p class="border-b border-border px-3 py-2 text-xs text-text-muted">Literal credentials in authentication, sensitive headers, query parameters and URLs stay in memory; use variables to keep them across restarts. Other fields, including bodies and scripts, are saved as entered.</p>{/if}
   <!-- Toolbar -->
   <div class="flex items-center gap-3 border-b border-border p-3">
     <FlaskConical class="h-5 w-5 text-text-muted" />

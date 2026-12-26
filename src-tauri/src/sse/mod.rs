@@ -1,7 +1,7 @@
+use crate::websocket::{finish_connection, with_current, Connections, SessionConnection};
+use futures_util::StreamExt;
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
 use thiserror::Error;
 use tokio::sync::oneshot;
@@ -46,13 +46,15 @@ struct DecodedSseEvent {
 struct SseDecoder {
     buffer: Vec<u8>,
     event_type: String,
-    data_lines: Vec<String>,
+    data: String,
+    has_data: bool,
     event_id: Option<String>,
     retry: Option<u64>,
 }
 
 impl SseDecoder {
     const MAX_BUFFER_BYTES: usize = 1024 * 1024;
+    const MAX_EVENT_BYTES: usize = 1024 * 1024;
 
     fn push(&mut self, chunk: &[u8]) -> Result<Vec<DecodedSseEvent>, SseError> {
         if self.buffer.len() + chunk.len() > Self::MAX_BUFFER_BYTES {
@@ -63,49 +65,46 @@ impl SseDecoder {
             )));
         }
         self.buffer.extend_from_slice(chunk);
-        Ok(self.drain_lines(false))
+        self.drain_lines(false)
     }
 
-    fn finish(&mut self) -> Vec<DecodedSseEvent> {
+    fn finish(&mut self) -> Result<Vec<DecodedSseEvent>, SseError> {
         let events = self.drain_lines(true);
         self.buffer.clear();
         self.reset_event();
         events
     }
 
-    fn drain_lines(&mut self, finish: bool) -> Vec<DecodedSseEvent> {
+    fn drain_lines(&mut self, finish: bool) -> Result<Vec<DecodedSseEvent>, SseError> {
         let mut events = Vec::new();
-        while let Some(index) = self
-            .buffer
+        let mut start = 0;
+        while let Some(offset) = self.buffer[start..]
             .iter()
-            .position(|byte| *byte == b'\n' || *byte == b'\r')
+            .position(|byte| matches!(byte, b'\n' | b'\r'))
         {
-            if !finish && self.buffer[index] == b'\r' && index + 1 == self.buffer.len() {
+            let end = start + offset;
+            let delimiter = self.buffer[end];
+            if !finish && delimiter == b'\r' && end + 1 == self.buffer.len() {
                 break;
             }
 
-            let delimiter_len =
-                if self.buffer[index] == b'\r' && self.buffer.get(index + 1) == Some(&b'\n') {
-                    2
-                } else {
-                    1
-                };
-            let line = String::from_utf8_lossy(&self.buffer[..index]).into_owned();
-            self.buffer.drain(..index + delimiter_len);
-            if let Some(event) = self.process_line(&line) {
+            let line = String::from_utf8_lossy(&self.buffer[start..end]).into_owned();
+            let crlf = delimiter == b'\r' && self.buffer.get(end + 1) == Some(&b'\n');
+            start = end + if crlf { 2 } else { 1 };
+            if let Some(event) = self.process_line(&line)? {
                 events.push(event);
             }
         }
-
-        events
+        self.buffer.drain(..start);
+        Ok(events)
     }
 
-    fn process_line(&mut self, line: &str) -> Option<DecodedSseEvent> {
+    fn process_line(&mut self, line: &str) -> Result<Option<DecodedSseEvent>, SseError> {
         if line.is_empty() {
-            return self.dispatch_event();
+            return Ok(self.dispatch_event());
         }
         if line.starts_with(':') {
-            return None;
+            return Ok(None);
         }
 
         let (field, value) = line
@@ -113,7 +112,13 @@ impl SseDecoder {
             .map(|(field, value)| (field, value.strip_prefix(' ').unwrap_or(value)))
             .unwrap_or((line, ""));
         match field {
-            "data" => self.data_lines.push(value.to_string()),
+            "data" => {
+                if self.has_data {
+                    self.data.push('\n');
+                }
+                self.data.push_str(value);
+                self.has_data = true;
+            }
             "event" => self.event_type = value.to_string(),
             "id" if !value.contains('\0') => self.event_id = Some(value.to_string()),
             "retry" if value.chars().all(|character| character.is_ascii_digit()) => {
@@ -121,11 +126,19 @@ impl SseDecoder {
             }
             _ => {}
         }
-        None
+        let event_bytes =
+            self.data.len() + self.event_type.len() + self.event_id.as_ref().map_or(0, String::len);
+        if event_bytes > Self::MAX_EVENT_BYTES {
+            return Err(SseError::Sse(format!(
+                "SSE event exceeds the {}-byte limit",
+                Self::MAX_EVENT_BYTES
+            )));
+        }
+        Ok(None)
     }
 
     fn dispatch_event(&mut self) -> Option<DecodedSseEvent> {
-        if self.data_lines.is_empty() {
+        if !self.has_data {
             self.reset_event();
             return None;
         }
@@ -136,61 +149,123 @@ impl SseDecoder {
             } else {
                 std::mem::take(&mut self.event_type)
             },
-            data: self.data_lines.join("\n"),
+            data: std::mem::take(&mut self.data),
             id: self.event_id.take(),
             retry: self.retry.take(),
         };
-        self.data_lines.clear();
+        self.has_data = false;
         Some(event)
     }
 
     fn reset_event(&mut self) {
         self.event_type.clear();
-        self.data_lines.clear();
+        self.data.clear();
+        self.has_data = false;
         self.event_id = None;
         self.retry = None;
     }
 }
 
-pub struct SseConnection {
-    pub state: SseConnectionState,
-    pub cancel: oneshot::Sender<()>,
+pub(crate) type SseManager = Connections<SseConnectionState, ()>;
+
+pub(crate) fn create_sse_manager() -> SseManager {
+    std::sync::Arc::default()
 }
 
-pub type SseManager = Arc<Mutex<std::collections::HashMap<String, SseConnection>>>;
-
-pub fn create_sse_manager() -> SseManager {
-    Arc::new(Mutex::new(std::collections::HashMap::new()))
-}
-
-pub async fn connect_sse(
-    app: AppHandle,
+pub(crate) fn connect_sse(
+    app: Option<AppHandle>,
     manager: SseManager,
     id: String,
     url: String,
     headers: Vec<crate::models::KeyValue>,
-) -> Result<(), SseError> {
-    // Check if already connected
-    {
-        let connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-        if connections.contains_key(&id) {
-            return Err(SseError::AlreadyExists(id));
-        }
+) -> Result<oneshot::Receiver<Result<(), SseError>>, SseError> {
+    let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
+    if connections.contains_key(&id) {
+        return Err(SseError::AlreadyExists(id));
     }
-
-    // Emit connecting state
-    let _ = app.emit(
-        &format!("sse-{}-state", id),
-        SseConnectionState {
-            id: id.clone(),
-            url: url.clone(),
-            status: "connecting".to_string(),
-            error: None,
-            event_count: 0,
+    let identity = uuid::Uuid::new_v4();
+    let state = SseConnectionState {
+        id: id.clone(),
+        url: url.clone(),
+        status: "connecting".into(),
+        error: None,
+        event_count: 0,
+    };
+    emit_state(app.as_ref(), &state);
+    let (ready, result) = oneshot::channel();
+    let task = tokio::spawn({
+        let id = id.clone();
+        let manager = manager.clone();
+        async move {
+            let response = match open_stream(&url, &headers).await {
+                Ok(response) => response,
+                Err(error) => {
+                    finish_connection(&manager, &id, identity, |mut state| {
+                        state.status = "error".into();
+                        state.error = Some(error.to_string());
+                        emit_state(app.as_ref(), &state);
+                    });
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
+            if with_current(&manager, &id, identity, |state| {
+                state.status = "connected".into();
+                emit_state(app.as_ref(), state);
+            })
+            .is_none()
+            {
+                return;
+            }
+            let _ = ready.send(Ok(()));
+            let stream_error = read_events(response, |decoded| {
+                with_current(&manager, &id, identity, |state| {
+                    state.event_count += 1;
+                    if let Some(app) = &app {
+                        let event = SseEvent {
+                            id: decoded
+                                .id
+                                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                            event_type: decoded.event_type,
+                            data: decoded.data,
+                            retry: decoded.retry,
+                            timestamp: chrono::Utc::now().timestamp_millis() as u64,
+                        };
+                        let _ = app.emit(&format!("sse-{id}-event"), &event);
+                    }
+                });
+            })
+            .await
+            .err()
+            .map(|error| error.to_string());
+            finish_connection(&manager, &id, identity, |mut state| {
+                state.status = if stream_error.is_some() {
+                    "error"
+                } else {
+                    "disconnected"
+                }
+                .into();
+                state.error = stream_error;
+                emit_state(app.as_ref(), &state);
+            });
+        }
+    });
+    connections.insert(
+        id,
+        SessionConnection {
+            state,
+            outbound: (),
+            task,
+            identity,
         },
     );
+    Ok(result)
+}
 
-    // Build request
+async fn open_stream(
+    url: &str,
+    headers: &[crate::models::KeyValue],
+) -> Result<reqwest::Response, SseError> {
     let mut header_map = HeaderMap::new();
     header_map.insert(
         reqwest::header::ACCEPT,
@@ -200,8 +275,7 @@ pub async fn connect_sse(
         reqwest::header::CACHE_CONTROL,
         reqwest::header::HeaderValue::from_static("no-cache"),
     );
-
-    for h in &headers {
+    for h in headers {
         if h.enabled && !h.key.is_empty() {
             let name =
                 reqwest::header::HeaderName::from_bytes(h.key.as_bytes()).map_err(|error| {
@@ -213,223 +287,62 @@ pub async fn connect_sse(
             header_map.append(name, value);
         }
     }
-
     let client = reqwest::Client::builder()
         .redirect(crate::http::redirect_policy(false))
         .referer(false)
         .danger_accept_invalid_certs(false)
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()
-        .map_err(|e| SseError::Sse(e.to_string()))?;
-
-    let response = match tokio::time::timeout(
+        .map_err(|error| SseError::Sse(error.to_string()))?;
+    let response = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        client.get(&url).headers(header_map).send(),
+        client.get(url).headers(header_map).send(),
     )
     .await
-    {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            let _ = app.emit(
-                &format!("sse-{}-state", id),
-                SseConnectionState {
-                    id: id.clone(),
-                    url: url.clone(),
-                    status: "error".to_string(),
-                    error: Some(e.to_string()),
-                    event_count: 0,
-                },
-            );
-            return Err(SseError::Sse(e.to_string()));
-        }
-        Err(_) => {
-            let message = "SSE connection timed out after 30 seconds".to_string();
-            let _ = app.emit(
-                &format!("sse-{}-state", id),
-                SseConnectionState {
-                    id: id.clone(),
-                    url: url.clone(),
-                    status: "error".to_string(),
-                    error: Some(message.clone()),
-                    event_count: 0,
-                },
-            );
-            return Err(SseError::Sse(message));
-        }
-    };
-
+    .map_err(|_| SseError::Sse("SSE connection timed out after 30 seconds".into()))?
+    .map_err(|error| SseError::Sse(error.to_string()))?;
     if !response.status().is_success() {
-        let message = format!("SSE endpoint returned HTTP {}", response.status());
-        let _ = app.emit(
-            &format!("sse-{}-state", id),
-            SseConnectionState {
-                id: id.clone(),
-                url: url.clone(),
-                status: "error".to_string(),
-                error: Some(message.clone()),
-                event_count: 0,
-            },
-        );
-        return Err(SseError::Sse(message));
+        return Err(SseError::Sse(format!(
+            "SSE endpoint returned HTTP {}",
+            response.status()
+        )));
     }
+    Ok(response)
+}
 
-    // Create cancellation channel
-    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-    // Store connection, re-checking for a concurrent connect with the same id
-    {
-        let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-        if connections.contains_key(&id) {
-            return Err(SseError::AlreadyExists(id));
+async fn read_events(
+    response: reqwest::Response,
+    mut emit: impl FnMut(DecodedSseEvent),
+) -> Result<(), SseError> {
+    let mut stream = response.bytes_stream();
+    let mut decoder = SseDecoder::default();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| SseError::Sse(error.to_string()))?;
+        for event in decoder.push(&chunk)? {
+            emit(event);
         }
-        connections.insert(
-            id.clone(),
-            SseConnection {
-                state: SseConnectionState {
-                    id: id.clone(),
-                    url: url.clone(),
-                    status: "connected".to_string(),
-                    error: None,
-                    event_count: 0,
-                },
-                cancel: cancel_tx,
-            },
-        );
     }
-
-    // Emit connected state
-    let _ = app.emit(
-        &format!("sse-{}-state", id),
-        SseConnectionState {
-            id: id.clone(),
-            url: url.clone(),
-            status: "connected".to_string(),
-            error: None,
-            event_count: 0,
-        },
-    );
-
-    let manager_clone = manager.clone();
-    let id_clone = id.clone();
-    let app_clone = app.clone();
-
-    // Spawn task to read SSE stream
-    tokio::spawn(async move {
-        let stream = response.bytes_stream();
-        use futures_util::StreamExt;
-        let mut stream = stream;
-
-        let mut decoder = SseDecoder::default();
-        let mut event_count: u64 = 0;
-
-        let mut cancelled = false;
-        let mut stream_error = None;
-
-        tokio::select! {
-            _ = async {
-                while let Some(chunk_result) = stream.next().await {
-                    match chunk_result {
-                        Ok(chunk) => {
-                            let decoded_events = match decoder.push(&chunk) {
-                                Ok(events) => events,
-                                Err(e) => {
-                                    stream_error = Some(e.to_string());
-                                    break;
-                                }
-                            };
-                            for decoded in decoded_events {
-                                emit_decoded_event(
-                                    &app_clone,
-                                    &manager_clone,
-                                    &id_clone,
-                                    &mut event_count,
-                                    decoded,
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            log::error!("SSE stream error: {}", e);
-                            stream_error = Some(e.to_string());
-                            break;
-                        }
-                    }
-                }
-            } => {},
-            _ = cancel_rx => {
-                cancelled = true;
-            }
-        }
-
-        if !cancelled && stream_error.is_none() {
-            for decoded in decoder.finish() {
-                emit_decoded_event(
-                    &app_clone,
-                    &manager_clone,
-                    &id_clone,
-                    &mut event_count,
-                    decoded,
-                );
-            }
-        }
-
-        // Update state to disconnected
-        let status = if stream_error.is_some() {
-            "error"
-        } else {
-            "disconnected"
-        };
-        let mut connections = manager_clone.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(conn) = connections.get_mut(&id_clone) {
-            conn.state.status = status.to_string();
-            conn.state.error = stream_error;
-            let state_event = format!("sse-{}-state", id_clone);
-            let _ = app_clone.emit(&state_event, &conn.state.clone());
-        }
-        connections.remove(&id_clone);
-    });
-
+    for event in decoder.finish()? {
+        emit(event);
+    }
     Ok(())
 }
 
-fn emit_decoded_event(
-    app: &AppHandle,
+fn emit_state(app: Option<&AppHandle>, state: &SseConnectionState) {
+    if let Some(app) = app {
+        let _ = app.emit(&format!("sse-{}-state", state.id), state);
+    }
+}
+
+pub(crate) fn get_sse_state(
     manager: &SseManager,
-    connection_id: &str,
-    event_count: &mut u64,
-    decoded: DecodedSseEvent,
-) {
-    let event = SseEvent {
-        id: decoded
-            .id
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-        event_type: decoded.event_type,
-        data: decoded.data,
-        retry: decoded.retry,
-        timestamp: chrono::Utc::now().timestamp_millis() as u64,
-    };
-    *event_count += 1;
-    let _ = app.emit(&format!("sse-{}-event", connection_id), &event);
-
-    let mut connections = manager.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(connection) = connections.get_mut(connection_id) {
-        connection.state.event_count = *event_count;
-    }
-}
-
-pub fn disconnect_sse(manager: &SseManager, id: &str) -> Result<(), SseError> {
-    let mut connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(conn) = connections.remove(id) {
-        let _ = conn.cancel.send(());
-    }
-    Ok(())
-}
-
-pub fn get_sse_state(manager: &SseManager, id: &str) -> Result<SseConnectionState, SseError> {
+    id: &str,
+) -> Result<SseConnectionState, SseError> {
     let connections = manager.lock().unwrap_or_else(|e| e.into_inner());
-    let conn = connections
+    connections
         .get(id)
-        .ok_or_else(|| SseError::NotFound(id.to_string()))?;
-    Ok(conn.state.clone())
+        .map(|connection| connection.state.clone())
+        .ok_or_else(|| SseError::NotFound(id.into()))
 }
 
 #[cfg(test)]
@@ -461,7 +374,7 @@ mod tests {
     fn decoder_emits_multiple_events_with_lf_and_cr_boundaries() {
         let mut decoder = SseDecoder::default();
         let mut events = decoder.push(b"data: one\n\ndata: two\r\rnext:").unwrap();
-        events.extend(decoder.finish());
+        events.extend(decoder.finish().unwrap());
 
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].data, "one");
@@ -476,7 +389,7 @@ mod tests {
 
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].data, "caf\u{e9}");
-        assert!(decoder.finish().is_empty());
+        assert!(decoder.finish().unwrap().is_empty());
     }
 
     #[test]
@@ -484,7 +397,7 @@ mod tests {
         let mut decoder = SseDecoder::default();
         assert!(decoder.push(b"data: final\r\r").unwrap().is_empty());
 
-        let events = decoder.finish();
+        let events = decoder.finish().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].data, "final");
     }
@@ -493,10 +406,35 @@ mod tests {
     fn decoder_discards_unterminated_final_event() {
         let mut decoder = SseDecoder::default();
         assert!(decoder.push(b"data: incomplete\n").unwrap().is_empty());
-        assert!(decoder.finish().is_empty());
+        assert!(decoder.finish().unwrap().is_empty());
 
         assert!(decoder.push(b"data: also incomplete").unwrap().is_empty());
-        assert!(decoder.finish().is_empty());
+        assert!(decoder.finish().unwrap().is_empty());
+    }
+
+    #[test]
+    fn decoder_caps_total_event_even_when_each_line_fits() {
+        let payload = "x".repeat(SseDecoder::MAX_EVENT_BYTES / 4);
+        let line = format!("data: {payload}\n");
+        let mut decoder = SseDecoder::default();
+        for _ in 0..3 {
+            assert!(decoder.push(line.as_bytes()).unwrap().is_empty());
+        }
+        assert!(decoder
+            .push(line.as_bytes())
+            .unwrap_err()
+            .to_string()
+            .contains("SSE event exceeds"));
+    }
+
+    #[test]
+    fn decoder_resets_the_event_budget_after_dispatch() {
+        let first = "x".repeat(SseDecoder::MAX_EVENT_BYTES / 2);
+        let chunk = format!("data: {first}\n\n");
+        let mut decoder = SseDecoder::default();
+        for _ in 0..3 {
+            assert_eq!(decoder.push(chunk.as_bytes()).unwrap()[0].data, first);
+        }
     }
 
     #[test]

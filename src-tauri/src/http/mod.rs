@@ -271,11 +271,33 @@ pub(crate) async fn send_request_in_session(
     send_request_with_upload(config, cookies, None).await
 }
 
+const MULTIPART_REPLAY_LIMIT: usize = 32 * 1024 * 1024;
+static MULTIPART_REPLAY_BUDGET: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024)));
+
+fn reserve_multipart_replay(
+    budget: Arc<tokio::sync::Semaphore>,
+    length: usize,
+) -> Result<tokio::sync::OwnedSemaphorePermit, HttpError> {
+    if length > MULTIPART_REPLAY_LIMIT {
+        return Err(HttpError::RequestFailed("Multipart body exceeds the 32 MiB redirect replay limit. Turn off Follow redirects to stream the request.".into()));
+    }
+    budget.try_acquire_many_owned(length as u32).map_err(|_| {
+        HttpError::RequestFailed("Multipart redirect replay memory is busy. Retry or turn off Follow redirects to stream the request.".into())
+    })
+}
+
 async fn multipart_request(
     request: reqwest::RequestBuilder,
     form: reqwest::multipart::Form,
     follow_redirects: bool,
-) -> Result<reqwest::RequestBuilder, HttpError> {
+) -> Result<
+    (
+        reqwest::RequestBuilder,
+        Option<tokio::sync::OwnedSemaphorePermit>,
+    ),
+    HttpError,
+> {
     use http_body_util::BodyExt;
 
     let (client, request) = request.build_split();
@@ -290,7 +312,7 @@ async fn multipart_request(
     }
     let builder = reqwest::RequestBuilder::from_parts(client, request).multipart(form);
     if !follow_redirects {
-        return Ok(builder);
+        return Ok((builder, None));
     }
 
     // reqwest cannot replay a streaming body on 307/308. All our parts are
@@ -304,6 +326,7 @@ async fn multipart_request(
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
         .ok_or_else(invalid_length)?;
+    let permit = reserve_multipart_replay(MULTIPART_REPLAY_BUDGET.clone(), length)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(length).map_err(|_| {
         HttpError::RequestFailed("Not enough memory to follow multipart redirects. Turn off Follow redirects to stream the request.".into())
@@ -320,7 +343,10 @@ async fn multipart_request(
         return Err(invalid_length());
     }
     *request.body_mut() = Some(bytes.into());
-    Ok(reqwest::RequestBuilder::from_parts(client, request))
+    Ok((
+        reqwest::RequestBuilder::from_parts(client, request),
+        Some(permit),
+    ))
 }
 
 pub(crate) async fn send_request_with_upload(
@@ -468,6 +494,7 @@ pub(crate) async fn send_request_with_upload(
         .map_err(|error| HttpError::RequestFailed(error.to_string()))?;
 
     // Apply body
+    let mut _multipart_replay_permit = None;
     request = match upload {
         Some(UploadBody::Binary(bytes)) => request.body(bytes),
         Some(UploadBody::Multipart(parts)) => {
@@ -490,7 +517,10 @@ pub(crate) async fn send_request_with_upload(
                     .mime_str("application/octet-stream")?;
                 form = form.part(part.field, file);
             }
-            multipart_request(request, form, config.settings.follow_redirects).await?
+            let (builder, permit) =
+                multipart_request(request, form, config.settings.follow_redirects).await?;
+            _multipart_replay_permit = permit;
+            builder
         }
         None => match &config.body_type {
             BodyType::None => request,
@@ -515,7 +545,10 @@ pub(crate) async fn send_request_with_upload(
                 {
                     form = form.text(entry.key, entry.value);
                 }
-                multipart_request(request, form, config.settings.follow_redirects).await?
+                let (builder, permit) =
+                    multipart_request(request, form, config.settings.follow_redirects).await?;
+                _multipart_replay_permit = permit;
+                builder
             }
             BodyType::XWwwFormUrlencoded => {
                 let form_data = parse_form_fields(&config.body, "URL-encoded form")?
@@ -634,7 +667,8 @@ pub async fn send_graphql(
     auth: &crate::models::AuthConfig,
     env_vars: &[EnvironmentVariable],
 ) -> Result<ResponseData, HttpError> {
-    let resolved_url = variables::resolve_variables(url, env_vars);
+    let mut resolver = variables::Resolver::new(env_vars);
+    let resolved_url = resolver.resolve(url).map_err(HttpError::RequestFailed)?;
 
     let client = get_client()?;
 
@@ -664,7 +698,9 @@ pub async fn send_graphql(
 
     // Apply headers
     let mut header_map = reqwest::header::HeaderMap::new();
-    let resolved_headers = variables::resolve_key_values(headers, env_vars);
+    let resolved_headers = resolver
+        .key_values(headers)
+        .map_err(HttpError::RequestFailed)?;
     for header in &resolved_headers {
         if header.enabled && !header.key.is_empty() {
             let name = reqwest::header::HeaderName::from_bytes(header.key.as_bytes()).map_err(
@@ -1118,6 +1154,33 @@ mod tests {
         server.abort();
     }
 
+    #[test]
+    fn multipart_replay_budget_covers_concurrent_senders_and_is_released() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(8));
+        let first = reserve_multipart_replay(budget.clone(), 5).unwrap();
+        assert!(reserve_multipart_replay(budget.clone(), 4).is_err());
+        let second = reserve_multipart_replay(budget.clone(), 3).unwrap();
+        drop(first);
+        assert!(reserve_multipart_replay(budget.clone(), 5).is_ok());
+        drop(second);
+    }
+
+    #[tokio::test]
+    async fn multipart_replay_limit_rejects_large_text_but_streams_without_redirects() {
+        let form =
+            || reqwest::multipart::Form::new().text("field", "x".repeat(MULTIPART_REPLAY_LIMIT));
+        let error = multipart_request(Client::new().post("http://127.0.0.1"), form(), true)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("redirect replay limit"));
+        assert!(
+            multipart_request(Client::new().post("http://127.0.0.1"), form(), false)
+                .await
+                .is_ok()
+        );
+    }
+
     #[tokio::test]
     async fn multipart_uses_exact_wire_length_and_only_buffers_for_redirects() {
         for follow in [true, false] {
@@ -1129,6 +1192,7 @@ mod tests {
                     multipart_request(Client::new().post("http://127.0.0.1"), form, follow)
                         .await
                         .unwrap()
+                        .0
                         .build()
                         .unwrap();
                 let wire_length: usize = request.headers()[header::CONTENT_LENGTH]
