@@ -41,12 +41,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: 4823213a68fe8a212642510c94efd2a191bc04c9
+          ref: e3b8b91449ec5f044dd67d2a99aa2b9d8a33c360
           path: source
           persist-credentials: false
       - name: Verify candidate
         shell: bash
-        run: test "$(git rev-parse HEAD)" = 4823213a68fe8a212642510c94efd2a191bc04c9
+        run: test "$(git rev-parse HEAD)" = e3b8b91449ec5f044dd67d2a99aa2b9d8a33c360
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: 22
@@ -76,6 +76,9 @@ jobs:
         with:
           projectPath: source
           args: ${{ matrix.args }}
+      - name: Check Windows native file handling
+        if: matrix.platform == 'windows-latest'
+        run: cargo test --release -p api900 --locked --lib user_files::tests
       - name: Stage packages
         shell: bash
         env:
@@ -101,6 +104,10 @@ jobs:
               exit 1
             fi
           done < artifact-paths.txt
+      - name: Verify Microsoft WebView2 before bundling
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: ./scripts/verify-webview2.ps1 -Prepare
       - name: Build and stage offline Windows installer
         if: matrix.platform == 'windows-latest'
         shell: bash
@@ -133,6 +140,12 @@ jobs:
           fi
           cp -n "$generated" "$offline"
           test -s "$offline"
+      - name: Verify the runtime embedded in the offline setup
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          ./scripts/verify-webview2.ps1 -Installer "release-packages/900API_${version}_x64-offline-setup.exe" -ExpectedHash $env:WEBVIEW2_SHA256
       - name: Extract macOS app and smoke worker
         if: startsWith(matrix.platform, 'macos-')
         shell: bash
@@ -186,7 +199,7 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: 4823213a68fe8a212642510c94efd2a191bc04c9
+          ref: e3b8b91449ec5f044dd67d2a99aa2b9d8a33c360
           persist-credentials: false
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
         with:
@@ -196,7 +209,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 4823213a68fe8a212642510c94efd2a191bc04c9
+          test "$(git rev-parse HEAD)" = e3b8b91449ec5f044dd67d2a99aa2b9d8a33c360
+          if [[ -n "$(find staged ! -type d ! -type f -print -quit)" ]]; then
+            echo "Unexpected special file in packages" >&2
+            exit 1
+          fi
           mkdir release-assets
           while IFS= read -r -d '' file; do
             name="$(basename "$file")"
@@ -205,6 +222,7 @@ jobs:
           done < <(find staged -type f -print0)
           node scripts/validate-release-assets.mjs release-assets v0.4.0
           (cd release-assets && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          node scripts/validate-release-assets.mjs release-assets "${RELEASE_TAG}" --require-checksums
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: preflight-assembled
