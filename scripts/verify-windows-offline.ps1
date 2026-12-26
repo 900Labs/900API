@@ -8,7 +8,7 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'
 Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,BuildNumber,OSArchitecture
 $setup = (Get-Item 'package/900API_0.4.0_x64-offline-setup.exe').FullName
 $sha = (Get-FileHash $setup -Algorithm SHA256).Hash
-if ($sha -ne '178394d28c62795e0bae812bba0a2a3dac05768ac8977cec1d0484cd30c110f5') {
+if ($sha -ne '583097107b998a37df430140c23b53625c3174dd030b6498504776f614e95027') {
     throw 'Wrong installer digest'
 }
 Write-Host "PASS offline setup SHA256 $sha"
