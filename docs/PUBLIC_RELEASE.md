@@ -56,6 +56,8 @@ Build jobs have read-only repository permissions and upload workflow artifacts. 
 - `900API_<version>_x64-setup.exe`
 - `900API_<version>_x64-offline-setup.exe` for releases built with the offline installer configuration
 
+The Linux build obtains the GTK and GStreamer linuxdeploy scripts from fixed upstream revisions through the GitHub API. It checks SHA-256 before making either script executable. Review both pins when updating Tauri.
+
 The assembled packages may also contain nonempty current-version `aarch64.app.tar.gz` and `x64.app.tar.gz` archives with the `900API_` prefix. Assembly rejects unexpected files, symlinks, non-regular assets and preexisting manifests, then generates `SHA256SUMS.txt`. After assembly and again on draft download, validation requires one checksum per expected package, including any approved app archives, and verifies the bytes. A separate job with release write access uploads the full set to a draft, downloads it for package and checksum verification, then makes the verified draft public. If a run fails while uploading or verifying, the draft remains available for a retry.
 
 The automatic installation check covers the Windows x64 offline setup. Other package installations and upgrades remain separate release checks.

@@ -78,7 +78,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-15
+          - platform: macos-26
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
             signing_identity: '-'
@@ -138,6 +138,13 @@ jobs:
           current_sha="$(git rev-parse --verify "${tag_ref}^{commit}")"
           test "${current_sha}" = "${RELEASE_SHA}"
           test "$(git rev-parse HEAD)" = "${RELEASE_SHA}"
+
+      - name: Verify pinned Linux packaging helpers
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/prepare-appimage-tools.sh
 
       - name: Build release assets
         id: tauri
