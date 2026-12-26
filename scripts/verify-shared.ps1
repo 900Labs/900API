@@ -51,24 +51,49 @@ if ($binary.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [r
 } else { PressControl $binary }
 $fixture = Join-Path $env:USERPROFILE 'attachment-check.bin'
 [IO.File]::WriteAllBytes($fixture,[byte[]]@(0,128,255,37))
+$ownerWindow = $proc.MainWindowHandle
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class TestWindow {
+    [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+}
+'@
 ClickButton '^Add file$'
-$owns = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$proc.Id)
 $edit = $null
 $open = $null
 for ($n = 0; $n -lt 20; $n++) {
-    $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$owns)
-    foreach ($win in $windows) {
+    $popup = [TestWindow]::GetLastActivePopup($ownerWindow)
+    $front = [TestWindow]::GetForegroundWindow()
+    foreach ($hwnd in @($popup,$front)) {
+        if ($hwnd -eq 0 -or $hwnd -eq $ownerWindow) { continue }
+        $appOwner = [uint32]0
+        $null = [TestWindow]::GetWindowThreadProcessId($hwnd,[ref]$appOwner)
+        if ($appOwner -ne $proc.Id -and [TestWindow]::GetAncestor($hwnd,3) -ne $ownerWindow) { continue }
+        $win = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        if ($n -eq 3) { Write-Host "Target popup $($win.Current.ClassName)" }
+        if ($win.Current.ClassName -ne '#32770') { continue }
         $items = $win.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
         foreach ($item in $items) {
             $info = $item.Current
-            if ($info.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and ($info.AutomationId -eq '1148' -or $info.Name -match '^File name')) { $edit = $item }
-            if ($info.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $info.Name -eq 'Open' -and $info.AutomationId -eq '1') { $open = $item }
+            if ($n -eq 3 -and $info.ControlType.ProgrammaticName -in @('ControlType.Edit','ControlType.Button','ControlType.ComboBox')) {
+                Write-Host "Dialog control $($info.ControlType.ProgrammaticName) id=$($info.AutomationId) focused=$($info.HasKeyboardFocus)"
+            }
+            if ($info.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and ($info.AutomationId -in @('1148','1001') -or $info.Name -match '^File name' -or $info.HasKeyboardFocus)) { $edit = $item }
+            if ($info.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $info.Name -match '^&?Open$') { $open = $item }
         }
+        if ($edit -and $open) { break }
     }
     if ($edit -and $open) { break }
     Start-Sleep -Milliseconds 350
 }
-if (!$edit -or !$open) { throw "Open dialog not found, edit=$([bool]$edit) submit=$([bool]$open)" }
+if (!$edit -or !$open) {
+    $awaiting = @(ReadControls | Where-Object Name -Match 'Waiting for file selection').Count
+    throw "File dialog not found, edit=$([bool]$edit) submit=$([bool]$open) waiting=$awaiting"
+}
 $pathField = $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
 $pathField.SetValue($fixture)
 if ($pathField.Current.Value -ne $fixture) { throw 'Wrong fixture' }
