@@ -4,9 +4,11 @@
   import { SvelteMap } from 'svelte/reactivity'
   import { authTypes, bodyTypes, configTabs, createRestDraft, methods, REST_DRAFT_STORAGE_KEY, restDraftFields, restoreRestDrafts, serializeRestDrafts, persistRestDraftSnapshot, isSensitiveCredentialKey, type AuthType, type BodyType, type HttpMethod, type KeyValue, type RestDraft } from '../../lib/restDraftStorage'
   import Welcome from '../workspace/Welcome.svelte'
+  import ResponseBody from './ResponseBody.svelte'
   import { t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
   import { buildCurl } from '../../lib/curlExport'
+  import { compareBodyRows } from '../../lib/responseDiff'
   import {
     Code2,
     Copy,
@@ -352,6 +354,7 @@
   let responseTab = $state<ResponseTab>('body')
   let responseBodyMode = $state<ResponseBodyMode>('formatted')
   let responseSearch = $state('')
+  let responseMatchCount = $state(0)
   let responseCompareExampleId = $state('')
   let response = $state<ResponseData>(null)
   let loading = $state(false)
@@ -977,11 +980,6 @@
     return contentTypeFromHeaders(response.headers)
   }
 
-  function getFormattedBody(): string {
-    if (!response) return ''
-    return formatResponseBody(response.body, response.headers)
-  }
-
   function formatResponseBody(responseBody: string, headersRecord: Record<string, string>): string {
     const ct = contentTypeFromHeaders(headersRecord)
     if (ct.includes('json')) return formatJson(responseBody)
@@ -989,50 +987,8 @@
     return responseBody
   }
 
-  function getVisibleResponseBody(): string {
-    if (!response) return ''
-    if (responseBodyMode === 'raw') return response.body
-    return getFormattedBody()
-  }
-
   function responseCanPreview(): boolean {
     return getContentType() === 'html'
-  }
-
-  function responseBodyParts(): { text: string; match: boolean }[] {
-    const bodyText = getVisibleResponseBody()
-    const needle = responseSearch.trim()
-    if (!needle) return [{ text: bodyText, match: false }]
-
-    const lowerBody = bodyText.toLowerCase()
-    const lowerNeedle = needle.toLowerCase()
-    const parts: { text: string; match: boolean }[] = []
-    let cursor = 0
-    let next = lowerBody.indexOf(lowerNeedle)
-
-    while (next !== -1) {
-      if (next > cursor) parts.push({ text: bodyText.slice(cursor, next), match: false })
-      parts.push({ text: bodyText.slice(next, next + needle.length), match: true })
-      cursor = next + needle.length
-      next = lowerBody.indexOf(lowerNeedle, cursor)
-    }
-
-    if (cursor < bodyText.length) parts.push({ text: bodyText.slice(cursor), match: false })
-    return parts
-  }
-
-  function responseMatchCount(): number {
-    const needle = responseSearch.trim()
-    if (!needle) return 0
-    const lowerBody = getVisibleResponseBody().toLowerCase()
-    const lowerNeedle = needle.toLowerCase()
-    let count = 0
-    let cursor = lowerBody.indexOf(lowerNeedle)
-    while (cursor !== -1) {
-      count += 1
-      cursor = lowerBody.indexOf(lowerNeedle, cursor + lowerNeedle.length)
-    }
-    return count
   }
 
   function copyResponse() {
@@ -1219,30 +1175,7 @@
       .filter((row): row is { key: string; expected: string; actual: string; kind: 'added' | 'removed' | 'changed' } => row !== null)
   }
 
-  function compareBodyRows(example: ResponseExample): { line: number; expected: string; actual: string; kind: 'added' | 'removed' | 'changed' }[] {
-    if (!response) return []
-    const expectedLines = formatResponseBody(example.body, parseExampleHeaders(example)).split(/\r?\n/)
-    const actualLines = formatResponseBody(response.body, response.headers).split(/\r?\n/)
-    const rowCount = Math.max(expectedLines.length, actualLines.length)
-    const rows: { line: number; expected: string; actual: string; kind: 'added' | 'removed' | 'changed' }[] = []
-    for (let index = 0; index < rowCount; index += 1) {
-      const expected = expectedLines[index]
-      const actual = actualLines[index]
-      if (expected === actual) continue
-      rows.push({
-        line: index + 1,
-        expected: expected ?? '',
-        actual: actual ?? '',
-        kind: expected === undefined ? 'added' : actual === undefined ? 'removed' : 'changed',
-      })
-      if (rows.length >= 200) break
-    }
-    return rows
-  }
-
-  function compareSummary(example: ResponseExample): { statusMatches: boolean; bodyMatches: boolean; headerDiffs: number; bodyDiffs: number; sizeDelta: number } {
-    const headerDiffs = compareHeaderRows(example).length
-    const bodyDiffs = compareBodyRows(example).length
+  function compareSummary(example: ResponseExample, headerDiffs: number, bodyDiffs: number): { statusMatches: boolean; bodyMatches: boolean; headerDiffs: number; bodyDiffs: number; sizeDelta: number } {
     return {
       statusMatches: response?.status === example.status,
       bodyMatches: bodyDiffs === 0,
@@ -2623,6 +2556,7 @@
       <div class="border-t border-border bg-error/10 p-3 text-sm text-error">{error}</div>
     {/if}
     {#if response}
+      {@const formattedResponseBody = formatResponseBody(response.body, response.headers)}
       <div class="border-t border-border bg-bg">
         <div class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-sm">
           <span class="font-semibold {response.status < 300 ? 'text-success' : response.status < 400 ? 'text-warning' : 'text-error'}">
@@ -2702,14 +2636,14 @@
                   placeholder={$t('rest.searchResponse')}
                   bind:value={responseSearch}
                 />
-                <span class="min-w-20 text-right text-xs text-text-muted">{$t('rest.matches', { count: responseMatchCount() })}</span>
+                <span class="min-w-20 text-right text-xs text-text-muted">{$t('rest.matches', { count: responseMatchCount })}</span>
               </div>
             {/if}
           </div>
           {#if responseBodyMode === 'preview' && responseCanPreview()}
             <iframe class="h-64 w-full rounded border border-border bg-white" title={$t('rest.preview')} sandbox="" srcdoc={response.body}></iframe>
           {:else}
-            <pre class="whitespace-pre-wrap font-mono text-sm">{#each responseBodyParts() as part, index (index)}<span class={part.match ? 'rounded bg-warning/30 text-warning' : ''}>{part.text}</span>{/each}</pre>
+            <ResponseBody text={responseBodyMode === 'raw' ? response.body : formattedResponseBody} query={responseSearch} bind:count={responseMatchCount} />
           {/if}
         {:else if responseTab === 'headers'}
           <div class="space-y-1">
@@ -2777,9 +2711,9 @@
             {:else}
               {@const compareExample = selectedCompareExample()}
               {#if compareExample}
-              {@const summary = compareSummary(compareExample)}
               {@const headerRows = compareHeaderRows(compareExample)}
-              {@const bodyRows = compareBodyRows(compareExample)}
+              {@const bodyRows = compareBodyRows(formatResponseBody(compareExample.body, parseExampleHeaders(compareExample)), formattedResponseBody)}
+              {@const summary = compareSummary(compareExample, headerRows.length, bodyRows.length)}
               <div class="flex flex-wrap items-center gap-2">
                 <label class="flex min-w-72 flex-1 items-center gap-2 text-sm text-text-muted">
                   <span>{$t('rest.expected')}</span>

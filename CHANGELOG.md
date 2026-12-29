@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- REST search counts matches across the entire formatted or raw response and paints highlights as you scroll. The viewer can defer layout for offscreen lines.
+- Comparing a response with a saved example reuses the formatted body and stops after 200 differences without building two complete lists of lines.
+- Desktop and CLI requests reuse the buffer for valid UTF-8. CLI runs without a test script discard incoming body data as they read it and still enforce the 50 MiB decoded limit.
+- Updated the Linux GTK dependency `field-offset` from the withdrawn 0.3.6 to 0.3.8.
+
+### Fixed
+
+- Case-insensitive matches after characters such as `İ` now highlight the correct part of the original text.
+
 ## [0.4.1] - 2026-12-26
 
 ### Fixed

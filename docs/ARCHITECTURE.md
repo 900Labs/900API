@@ -59,6 +59,14 @@ Optional JSON state includes Git Sync configuration, plugin manifest metadata, a
 
 The embedded tree loads the collection list once and tells the workspace whether to show the welcome screen. Expanding a group reads its requests. Collapsing it releases those rows and invalidates late results. The command palette asks for a five-column projection across all requests when opened and retrieves the selected record by ID. A history event invalidates search results without loading that projection while the palette is closed.
 
+### REST response display
+
+`src/components/requests/ResponseBody.svelte` keeps the full display text in the document for selection. It groups complete lines for deferred layout and keeps segments of long lines inline so wrapping is unchanged. The formatted body is shared with the comparison view. Copy and export read the original response.
+
+`src/lib/responseSearch.ts` counts non-overlapping literal matches once per query or body change. A bitmap tracks matched positions in the lowercase text. The viewer converts positions to original text ranges for visible sections, including matches spanning sections and characters that expand when lowercased. Scrolling does not repeat the search.
+
+The desktop and CLI reuse valid UTF-8 response buffers. When a CLI request has no test script, it still reads to the end and checks for transport errors and the decoded size limit, discarding body chunks as it goes.
+
 ### REST recovery
 
 The REST workbench stays mounted while other tools are visible. `src/lib/restDraftStorage.ts` selects editable request fields for the versioned WebView record `900api.rest-drafts`. It restores valid tabs and reports skipped records or failed writes. If a write fails, the app attempts to invalidate the older recovery copy. If invalidation also fails, that older copy may remain and the interface warns the user. Automatic snapshots exclude response bodies, pending sends and resolved environment values. They scrub recognized credentials while preserving variable references. Free-form content can still contain secrets. The environment selector persists the ID separately in `900api-active-environment`. A deleted selection resolves to no environment. Refreshing variables preserves the last selection, including an empty selection. Explicit selection and creation events carry the intended ID across overlapping loads.

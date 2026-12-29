@@ -647,7 +647,7 @@ async fn read_body_capped(response: reqwest::Response) -> Result<String, HttpErr
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    Ok(api900_core::response_bytes_to_string(body))
 }
 
 pub(crate) fn parse_form_fields(body: &str, label: &str) -> Result<Vec<KeyValue>, HttpError> {

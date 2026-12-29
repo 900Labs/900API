@@ -74,7 +74,7 @@
     if (activeView === 'requests' && view !== 'requests') restViewGeneration++
     activeView = view
   }
-  let appVersion = $state('0.4.1')
+  let appVersion = $state('0.4.2')
   let showCommandPalette = $state(false)
   let collections = $state<Collection[]>([])
   let savedRequests = $state<RequestSummary[]>([])

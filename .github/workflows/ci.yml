@@ -53,9 +53,10 @@ jobs:
       - name: Run quality gate
         run: ./scripts/verify-local.sh
 
-      - name: Check language and Save workflows in Chromium and WebKit
+      - name: Check response search, language and Save workflows in Chromium and WebKit
         run: |
           browser_dir=$(mktemp -d)
           npm install --prefix "$browser_dir" --no-save playwright@1.61.1
           "$browser_dir/node_modules/.bin/playwright" install --with-deps chromium webkit
           NODE_PATH="$browser_dir/node_modules" node scripts/check-usability.cjs
+          NODE_PATH="$browser_dir/node_modules" node scripts/check-response-search.cjs

@@ -34,6 +34,11 @@ This roadmap describes product direction, not a delivery promise. New work must 
 - An offline request preview, a shortcut to privacy settings and clearer keyboard focus
 - [Installation guidance](INSTALL.md) for connected and offline computers, including download sizes and checksum verification
 
+## In development for 0.4.2
+
+- Faster display and search of large REST responses, with a [repeatable browser check](QUALITY_GATE.md#response-search) for 10,000 matches
+- Lower memory use during searches, comparisons and CLI runs without response scripts
+
 ## Near-Term Work
 
 - Signed and notarized release artifacts when project signing infrastructure is available
@@ -41,7 +46,7 @@ This roadmap describes product direction, not a delivery promise. New work must 
 - More frontend component and desktop IPC integration tests
 - Better import diagnostics for partially compatible OpenAPI documents
 - Data-driven CLI runs and request chaining
-- Response size limits and streaming views for very large payloads
+- Streaming views for very large payloads within the existing decoded response limit
 - Full gRPC descriptors, server reflection, and streaming methods
 - Accessibility testing across keyboard, screen reader, contrast, and localization paths
 

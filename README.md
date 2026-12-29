@@ -33,6 +33,10 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 - Export portable 900API JSON or OpenAPI 3.0.3 JSON
 - Keep portable collection files in a Git repository without a hosted sync account
 
+### In development for 0.4.2
+
+Large REST responses open and search faster. The match count covers the full body, and highlights follow you as you scroll. **Copy** and **Export** still use the original response. See the [performance check](docs/QUALITY_GATE.md#response-search) for the test case and its limits.
+
 ### What changed in 0.4.1
 
 Use the globe at the bottom of the sidebar to select English, Spanish, French, German, Japanese or Simplified Chinese. You can try the local example, save it to a collection and review shared-computer settings in your language. Your saved names stay as you entered them. Some advanced tools and technical errors still appear in English.

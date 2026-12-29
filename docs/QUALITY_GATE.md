@@ -42,6 +42,21 @@ In an isolated desktop profile, choose a non-English language and follow the [of
 
 To check an update, clear the saved request name in the editor and select **Save**. Confirm that the dialog explains where to move a request and has no collection picker or new collection field. Rename the request, select **Update**, then quit and reopen. Check that the original collection contains one renamed request, that no extra collection appeared and that the request still sends.
 
+## Response search
+
+Use the production build and the temporary Playwright installation from the previous section. CI runs the first command. Run the second on an idle machine for the timing check.
+
+```bash
+NODE_PATH="$browser_dir/node_modules" node scripts/check-response-search.cjs
+NODE_PATH="$browser_dir/node_modules" node scripts/check-response-search.cjs --benchmark
+```
+
+Both commands use a local 1,107,781-byte JSON response with 10,000 rows and simulated desktop commands in Chromium and WebKit at 900 × 600. Each browser searches the formatted body for `status` five times, clearing the field between searches. The timer starts at input and ends on the second animation frame. The count must show all 10,000 matches, a highlight must be visible and the response must contain fewer than 2,000 descendant elements at that point.
+
+The benchmark requires a median below 100 ms in each browser. Record the machine and samples when comparing builds. Shared CI runners check correctness and element counts because scheduling delays affect frame timings. The result describes this fixture and browser setup. It excludes network latency, native command execution and installation.
+
+The checks also cover the last section after scrolling, full text selection, raw mode, literal punctuation, tab changes, Copy and Export. For a desktop smoke test, open a large JSON response, search a common key, scroll to the end, switch to Raw and clear the search. Compare the exported text with the original response.
+
 ## Dependency Review
 
 Before a public release, also run:
@@ -53,9 +68,9 @@ cargo audit
 
 High and critical npm findings block release. Rust advisories and unmaintained transitive dependencies must be reviewed against actual reachability and documented before a release decision. An allowlist must be specific and kept in version control.
 
-### 0.4.1 dependency review
+### 0.4.2 dependency review
 
-The npm and Cargo lockfiles retain the dependency versions from 0.4.0, including `serde_json` 1.0.157 and `pin-project-lite` 0.2.19. The remaining Rust warnings are listed below. No advisory is suppressed.
+The only dependency version change since 0.4.1 is the Linux GTK dependency `field-offset`, updated from the withdrawn 0.3.6 to 0.3.8. Check the Linux build before release. The remaining Rust warnings are listed below. No advisory is suppressed.
 
 | Dependency | Use and follow-up |
 | --- | --- |
