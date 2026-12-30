@@ -17,7 +17,7 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 
 ## What You Can Do
 
-**900API 0.4.1** · [Download the latest release](https://github.com/900Labs/900API/releases/latest) or see [what changed in 0.4.1](#what-changed-in-041).
+**900API 0.4.2** · [Download the latest release](https://github.com/900Labs/900API/releases/latest) or see [what changed in 0.4.2](#what-changed-in-042).
 
 - Send REST requests with query parameters, headers, authentication, JSON, raw text, multipart fields and files, binary uploads, and URL-encoded forms
 - Organize requests in collections and nested folders
@@ -33,9 +33,11 @@ No account is required. There is no subscription, telemetry, hosted workspace, o
 - Export portable 900API JSON or OpenAPI 3.0.3 JSON
 - Keep portable collection files in a Git repository without a hosted sync account
 
-### In development for 0.4.2
+### What changed in 0.4.2
 
-Large REST responses open and search faster. The match count covers the full body, and highlights follow you as you scroll. **Copy** and **Export** still use the original response. See the [performance check](docs/QUALITY_GATE.md#response-search) for the test case and its limits.
+Large REST responses open faster and use less memory during search. The count covers the entire response, and matches are highlighted as you scroll. **Copy** and **Export** still use the original response. See the [performance check](docs/QUALITY_GATE.md#response-search) for the test case and its limits.
+
+Search counts use the correct singular and plural forms in English, French and Spanish, even when you switch languages during a search.
 
 ### What changed in 0.4.1
 
@@ -86,7 +88,7 @@ npm run tauri:build
 
 ### Try It Offline
 
-The steps below use English labels. In 0.4.1, new local examples and their suggested collection names use the selected language.
+The steps below use English labels. New local examples and their suggested collection names use the selected language.
 
 1. Open **REST** in the desktop app and choose **Try offline**. In `v0.3.0`, the toolbar calls this **Try a local request**.
 2. Select **Send**. The built-in example returns `200 OK` and a JSON body from your own computer.
@@ -131,7 +133,7 @@ Before handing over the computer, choose **Clear session** in Settings. Confirm 
 
 If reset reports an error, retry before leaving the computer. The app keeps the current session private, but the next launch may use earlier settings if storage is unavailable.
 
-From the 0.4.1 welcome screen, the privacy link opens Settings. Review what stays on the computer before enabling shared-computer mode. Following the link alone leaves the mode unchanged.
+From the welcome screen, the privacy link opens Settings. Review what stays on the computer before enabling shared-computer mode. Following the link alone leaves the mode unchanged.
 
 ## Collections, Environments, and Git
 

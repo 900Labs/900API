@@ -34,10 +34,11 @@ This roadmap describes product direction, not a delivery promise. New work must 
 - An offline request preview, a shortcut to privacy settings and clearer keyboard focus
 - [Installation guidance](INSTALL.md) for connected and offline computers, including download sizes and checksum verification
 
-## In development for 0.4.2
+## Changes in 0.4.2
 
 - Faster display and search of large REST responses, with a [repeatable browser check](QUALITY_GATE.md#response-search) for 10,000 matches
 - Lower memory use during searches, comparisons and CLI runs without response scripts
+- Correct singular and plural search labels in English, French and Spanish
 
 ## Near-Term Work
 
