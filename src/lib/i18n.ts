@@ -626,3 +626,8 @@ import { welcomeMessages } from './messages/welcome'
         Object.hasOwn(values, name) ? String(values[name]) : token)
     }
   })
+
+  export const responseMatchLabel = derived([locale, t], ([$locale, $t]) => {
+    const rules = new Intl.PluralRules($locale)
+    return (count: number) => $t(rules.select(count) === 'one' ? 'rest.matchSingular' : 'rest.matches', { count })
+  })

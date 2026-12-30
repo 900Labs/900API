@@ -74,6 +74,22 @@ describe('workspace messages', () => {
     }
   })
 
+  it('provides singular and plural response match counts in every language', async () => {
+    const { locale, locales, responseMatchLabel } = await import('./i18n')
+    const expected = {
+      en: ['0 matches', '1 match', '2 matches'],
+      es: ['0 coincidencias', '1 coincidencia', '2 coincidencias'],
+      fr: ['0 résultat', '1 résultat', '2 résultats'],
+      de: ['0 Treffer', '1 Treffer', '2 Treffer'],
+      ja: ['0件一致', '1件一致', '2件一致'],
+      zh: ['0 个匹配项', '1 个匹配项', '2 个匹配项'],
+    } as const
+    for (const { value } of locales) {
+      locale.set(value)
+      expect([0, 1, 2].map(get(responseMatchLabel))).toEqual(expected[value])
+    }
+  })
+
   it('inserts counts and user names once, in the order the language requires', async () => {
     const { locale, t } = await import('./i18n')
     locale.set('de')

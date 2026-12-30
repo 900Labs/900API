@@ -549,11 +549,13 @@ async fn execute_request(
         })
         .collect::<std::collections::HashMap<_, _>>();
     const MAX_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
+    let retain_body = !req.test_script.trim().is_empty();
     let mut bytes = Vec::new();
+    let mut body_len = 0usize;
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
-                if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(bytes.len()) {
+                if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(body_len) {
                     return failed_result(
                         req,
                         status,
@@ -561,7 +563,10 @@ async fn execute_request(
                         "Response body exceeds the 50 MiB decoded limit".to_string(),
                     );
                 }
-                bytes.extend_from_slice(&chunk);
+                body_len += chunk.len();
+                if retain_body {
+                    bytes.extend_from_slice(&chunk);
+                }
             }
             Ok(None) => break,
             Err(error) => {
@@ -574,7 +579,7 @@ async fn execute_request(
             }
         }
     }
-    let body = String::from_utf8_lossy(&bytes).into_owned();
+    let body = api900_core::response_bytes_to_string(bytes);
     let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_string());
 
     let mut errors = Vec::new();

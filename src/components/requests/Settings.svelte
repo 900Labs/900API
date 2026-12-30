@@ -7,7 +7,7 @@
 
   type BackupCounts = { collections: number; requests: number; examples: number; environments: number }
 
-  let appVersion = $state('0.4.1')
+  let appVersion = $state('0.4.2')
   let busy = $state(false)
   type BackupSelection = { token: string; path: string }
   let restoreSelection = $state<BackupSelection | null>(null)

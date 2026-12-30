@@ -13,6 +13,15 @@ fn temp_collection_path(label: &str) -> PathBuf {
 }
 
 fn run_http_case(status_line: &str, test_script: &str, label: &str) -> Option<Output> {
+    run_http_case_with_length(status_line, test_script, label, 11)
+}
+
+fn run_http_case_with_length(
+    status_line: &str,
+    test_script: &str,
+    label: &str,
+    advertised_length: usize,
+) -> Option<Output> {
     let listener = match TcpListener::bind("127.0.0.1:0") {
         Ok(listener) => listener,
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -28,7 +37,7 @@ fn run_http_case(status_line: &str, test_script: &str, label: &str) -> Option<Ou
         let mut buffer = [0_u8; 2048];
         let _ = stream.read(&mut buffer);
         let response = format!(
-            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}"
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {advertised_length}\r\nConnection: close\r\n\r\n{{\"ok\":true}}"
         );
         stream.write_all(response.as_bytes()).unwrap();
     });
@@ -54,6 +63,17 @@ fn run_http_case(status_line: &str, test_script: &str, label: &str) -> Option<Ou
     server.join().unwrap();
     let _ = std::fs::remove_file(path);
     Some(output)
+}
+
+#[test]
+fn scriptless_run_still_fails_on_truncated_response() {
+    // The server promises 12 bytes and closes after sending 11.
+    let Some(output) = run_http_case_with_length("200 OK", "", "truncated", 12) else {
+        return;
+    };
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Could not read response body"));
 }
 
 #[test]

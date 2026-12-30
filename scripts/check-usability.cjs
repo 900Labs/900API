@@ -51,7 +51,7 @@ async function exercise(engine) {
               window.releaseCollections = fail => fail ? reject('obsolete collection error') : resolve([])
             })
           }
-          if (cmd === 'get_app_version') return '0.4.1'
+          if (cmd === 'get_app_version') return '0.4.2'
           if (cmd === 'create_collection') {
             window.collectionsCreated.push(args)
             return { id: 'group', name: args.name, parent_id: null }

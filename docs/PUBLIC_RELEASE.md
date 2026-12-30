@@ -5,11 +5,11 @@
 ## Before Creating a Tag
 
 1. Confirm the worktree contains only intended release changes.
-2. Run `./scripts/verify-local.sh`.
+2. Run `./scripts/verify-local.sh` and the [response search benchmark](QUALITY_GATE.md#response-search) on an idle machine.
 3. Run `npm audit --audit-level=high`.
 4. Run `cargo audit` and review every warning.
 5. Build and open a native bundle, then run a fresh install and upgrade smoke test in an isolated profile.
-6. Run `npm run check:release-version -- v0.4.1` for npm, Rust, both lockfiles and Tauri. Check the visible app fallbacks, update the README candidate notice and changelog release date, then rerun checks on the final commit.
+6. Run `npm run check:release-version -- v0.4.2` for npm, Rust, both lockfiles and Tauri. Check the visible app fallbacks, update the README candidate notice and changelog release date, then rerun checks on the final commit.
 7. Review README, support, security, contribution, issue, and pull request text as it appears on GitHub.
 8. Confirm repository About text and topics match `docs/GITHUB_METADATA.md`.
 9. Confirm CI passes on the release commit.
@@ -65,8 +65,8 @@ The automatic installation check covers the Windows x64 offline setup. Other pac
 Create the annotated tag only from the reviewed release commit:
 
 ```bash
-git tag -a v0.4.1 -m "900API 0.4.1"
-git push origin v0.4.1
+git tag -a v0.4.2 -m "900API 0.4.2"
+git push origin v0.4.2
 ```
 
 The control tower owns these commands and all GitHub settings changes.
