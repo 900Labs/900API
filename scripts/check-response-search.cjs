@@ -50,7 +50,7 @@ async function exercise(engine) {
     await page.locator('#welcome-offline').click()
     await page.getByRole('button', { name: 'Send', exact: true }).click()
     await page.getByText('200 OK', { exact: true }).waitFor()
-    const search = page.getByPlaceholder('Search response body')
+    let search = page.getByPlaceholder('Search response body')
     const pre = page.locator('pre').first()
     await pre.waitFor()
     await page.waitForFunction(() => document.querySelector('pre')?.textContent.includes('Sample item 9999'))
@@ -150,17 +150,32 @@ async function exercise(engine) {
     await page.getByRole('button', { name: /GET Local example/ }).click()
     assert.equal(await search.inputValue(), 'status', 'Returning to a request restores its search')
     await page.evaluate(() => {
-      window.fixture = JSON.stringify({ text: '<tag>.*' })
+      window.fixture = JSON.stringify({ text: '<tag>.*', extra: 'two two' })
       window.bodyParses = 0
     })
     await page.getByRole('button', { name: 'Send', exact: true }).click()
     await page.waitForFunction(() => document.querySelector('pre')?.textContent.includes('<tag>.*'))
     result = await sample('.*')
-    assert.equal(result.count, '1 matches', 'Search treats regular expression punctuation literally')
+    assert.equal(result.count, '1 match', 'Search treats regular expression punctuation literally')
     assert(result.visible)
     assert.equal(await pre.locator('tag').count(), 0, 'Response text must not become HTML')
     assert.equal(await page.evaluate(() => window.bodyParses), 0, 'Raw mode should skip JSON formatting')
 
+    // Switch with an active query, then change the count without sending again.
+    for (const [lang, placeholder, one, many, zero] of [
+      ['fr', 'Rechercher dans le corps de la réponse', '1 résultat', '2 résultats', '0 résultat'],
+      ['es', 'Buscar en el cuerpo de la respuesta', '1 coincidencia', '2 coincidencias', '0 coincidencias'],
+      ['en', 'Search response body', '1 match', '2 matches', '0 matches'],
+    ]) {
+      await page.locator('[aria-controls="sidebar-language-menu"]').click()
+      await page.locator('#sidebar-language-menu button[lang="' + lang + '"]').click()
+      search = page.getByPlaceholder(placeholder)
+      assert.equal(await search.inputValue(), '.*')
+      assert.equal(await search.evaluate(el => el.parentElement.textContent.trim()), one)
+      assert.equal((await sample('two')).count, many)
+      assert.equal((await sample('missing')).count, zero)
+      assert.equal((await sample('.*')).count, one)
+    }
     assert.deepEqual(errors, [])
   } finally {
     await browser.close()

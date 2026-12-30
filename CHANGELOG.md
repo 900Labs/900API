@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- REST search uses the correct singular and plural forms in French, Spanish and English, including when switching languages with a search open.
 - Case-insensitive matches after characters such as `İ` now highlight the correct part of the original text.
 
 ## [0.4.1] - 2026-12-26

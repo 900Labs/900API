@@ -55,7 +55,7 @@ Both commands use a local 1,107,781-byte JSON response with 10,000 rows and simu
 
 The benchmark requires a median below 100 ms in each browser. Record the machine and samples when comparing builds. Shared CI runners check correctness and element counts because scheduling delays affect frame timings. The result describes this fixture and browser setup. It excludes network latency, native command execution and installation.
 
-The checks also cover the last section after scrolling, full text selection, raw mode, literal punctuation, tab changes, Copy and Export. For a desktop smoke test, open a large JSON response, search a common key, scroll to the end, switch to Raw and clear the search. Compare the exported text with the original response.
+The checks also cover zero, one and multiple results when switching between French, Spanish and English, the last section after scrolling, full text selection, raw mode, literal punctuation, tab changes, Copy and Export. For a desktop smoke test, open a large JSON response, search a common key, scroll to the end, switch to Raw and clear the search. Compare the exported text with the original response.
 
 ## Dependency Review
 

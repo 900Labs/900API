@@ -5,7 +5,7 @@
   import { authTypes, bodyTypes, configTabs, createRestDraft, methods, REST_DRAFT_STORAGE_KEY, restDraftFields, restoreRestDrafts, serializeRestDrafts, persistRestDraftSnapshot, isSensitiveCredentialKey, type AuthType, type BodyType, type HttpMethod, type KeyValue, type RestDraft } from '../../lib/restDraftStorage'
   import Welcome from '../workspace/Welcome.svelte'
   import ResponseBody from './ResponseBody.svelte'
-  import { t } from '../../lib/i18n'
+  import { responseMatchLabel, t } from '../../lib/i18n'
   import { invoke } from '../../lib/tauri'
   import { buildCurl } from '../../lib/curlExport'
   import { compareBodyRows } from '../../lib/responseDiff'
@@ -2636,7 +2636,7 @@
                   placeholder={$t('rest.searchResponse')}
                   bind:value={responseSearch}
                 />
-                <span class="min-w-20 text-right text-xs text-text-muted">{$t('rest.matches', { count: responseMatchCount })}</span>
+                <span class="min-w-20 text-right text-xs text-text-muted">{$responseMatchLabel(responseMatchCount)}</span>
               </div>
             {/if}
           </div>
