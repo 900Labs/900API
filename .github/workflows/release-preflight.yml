@@ -41,12 +41,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: fc4f31f3ecf18ab31cc3cbfad6721cdabd720658
+          ref: bf761c8425152ba77689c5eb923e0fdae86e2379
           path: source
           persist-credentials: false
       - name: Verify candidate
         shell: bash
-        run: test "$(git rev-parse HEAD)" = fc4f31f3ecf18ab31cc3cbfad6721cdabd720658
+        run: test "$(git rev-parse HEAD)" = bf761c8425152ba77689c5eb923e0fdae86e2379
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: 22
@@ -222,7 +222,7 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: fc4f31f3ecf18ab31cc3cbfad6721cdabd720658
+          ref: bf761c8425152ba77689c5eb923e0fdae86e2379
           persist-credentials: false
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
         with:
@@ -232,7 +232,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = fc4f31f3ecf18ab31cc3cbfad6721cdabd720658
+          test "$(git rev-parse HEAD)" = bf761c8425152ba77689c5eb923e0fdae86e2379
           if [[ -n "$(find staged ! -type d ! -type f -print -quit)" ]]; then
             echo "Unexpected special file in packages" >&2
             exit 1
@@ -261,7 +261,7 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          ref: fc4f31f3ecf18ab31cc3cbfad6721cdabd720658
+          ref: bf761c8425152ba77689c5eb923e0fdae86e2379
           persist-credentials: false
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
